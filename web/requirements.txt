@@ -1,3 +1,4 @@
 yt-dlp[default]>=2026.12.12
 fastapi>=0.115
 uvicorn>=0.30
+segno>=1.6

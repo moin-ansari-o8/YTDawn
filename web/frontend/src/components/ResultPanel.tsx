@@ -1,7 +1,6 @@
 import { Download, Eye, User } from 'lucide-react';
 import type { VideoInfo } from '../lib/api';
 import { formatBytes, formatDuration, formatViews } from '../lib/format';
-import { supportsPicker } from '../lib/saveFile';
 import { DownloadStatus, type Phase } from './DownloadStatus';
 import { QualityPicker } from './QualityPicker';
 
@@ -13,24 +12,26 @@ type Props = {
   onDownload: () => void;
   onCancel: () => void;
   onReset: () => void;
+  onReveal: (jobId: string) => void;
+  laptop: boolean;
 };
 
 // Visual = MATH × AI "InteractivePanel": 3px ink border, cream-white fill, big hard shadow,
 // rotated sticker badge on the top-left corner, black title bar.
-export function ResultPanel({ info, selected, onSelect, phase, onDownload, onCancel, onReset }: Props) {
+export function ResultPanel({ info, selected, onSelect, phase, onDownload, onCancel, onReset, onReveal, laptop }: Props) {
   const option = info.options.find((o) => o.id === selected);
-  const busy = phase?.name === 'running' || phase?.name === 'saving';
+  const busy = phase?.name === 'running' || phase?.name === 'picking';
 
   return (
-    <section className="animate-scale-in relative border-[3px] border-ink bg-cream-white shadow-neo-lg" aria-label="Video found">
+    <section className="animate-scale-in relative flex flex-col border-[3px] border-ink bg-cream-white shadow-neo-lg lg:max-h-[calc(100vh-190px)]" aria-label="Video found">
       <div className="absolute -left-3 -top-4 z-10 -rotate-2 border-2 border-ink bg-yellow px-4 py-1.5 text-xs font-bold uppercase tracking-wider shadow-neo-sm">
         Pick one
       </div>
-      <div className="bg-ink px-6 py-3 font-display text-sm font-bold uppercase tracking-widest text-cream">Video found</div>
+      <div className="shrink-0 bg-ink px-6 py-3 font-display text-sm font-bold uppercase tracking-widest text-cream">Video found</div>
 
-      <div className="grid gap-5 p-5 md:p-6">
+      <div className="flex min-h-0 flex-col gap-5 p-5 md:p-6">
         {/* video card */}
-        <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="flex shrink-0 flex-col gap-4 sm:flex-row">
           <div className="relative w-full shrink-0 self-start overflow-hidden rounded-xl border-2 border-ink bg-ink sm:w-44">
             {info.thumbnail ? (
               <img src={info.thumbnail} alt="" className="aspect-video w-full object-cover" referrerPolicy="no-referrer" />
@@ -54,15 +55,15 @@ export function ResultPanel({ info, selected, onSelect, phase, onDownload, onCan
 
         {/* list scrolls; padding keeps the selected card's border + shadow from being clipped,
             height shrinks on short screens so the whole panel stays on screen */}
-        <div className="-m-1 overflow-y-auto pb-2 pl-1 pr-3 pt-1" style={{ maxHeight: 'clamp(200px, calc(100vh - 500px), 420px)' }}>
+        {phase?.name !== 'saved' && (<div className="-m-1 max-h-[420px] min-h-[150px] overflow-y-auto pb-2 pl-1 pr-3 pt-1 lg:max-h-none lg:flex-auto">
           <QualityPicker options={info.options} value={selected} onChange={onSelect} disabled={busy} />
-        </div>
+        </div>)}
 
         {phase && phase.name !== 'error' && phase.name !== 'saved' ? (
-          <DownloadStatus phase={phase} onCancel={onCancel} onReset={onReset} />
+          <DownloadStatus phase={phase} onCancel={onCancel} onReset={onReset} onReveal={onReveal} />
         ) : (
           <div className="grid gap-3">
-            {phase && <DownloadStatus phase={phase} onCancel={onCancel} onReset={onReset} />}
+            {phase && <DownloadStatus phase={phase} onCancel={onCancel} onReset={onReset} onReveal={onReveal} />}
             {!phase && (
               <>
                 <button
@@ -76,9 +77,9 @@ export function ResultPanel({ info, selected, onSelect, phase, onDownload, onCan
                   {option?.size ? <span className="font-mono text-sm">· {formatBytes(option.size)}</span> : null}
                 </button>
                 <p className="text-center text-xs text-ink-muted">
-                  {supportsPicker
-                    ? 'A Save window opens first so you can choose the folder.'
-                    : 'Your browser has no folder picker. Turn on "Always ask where to save files" in its settings to choose a folder.'}
+                  {laptop
+                    ? 'You\u2019ll choose the folder next. The file is saved straight into it.'
+                    : 'It downloads on the laptop first, then saves to this phone\u2019s Downloads.'}
                 </p>
               </>
             )}

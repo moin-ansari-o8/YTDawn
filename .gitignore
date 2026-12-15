@@ -38,3 +38,9 @@ web/.jobs/
 web/frontend/node_modules/
 __pycache__/
 web/ytdawn.log
+release/
+web/settings.json
+web/data/
+
+!web/frontend/dist/
+!web/frontend/dist/**

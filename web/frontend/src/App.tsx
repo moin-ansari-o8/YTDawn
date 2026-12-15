@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, ClipboardPaste, Link2, Loader2 } from 'lucide-react';
 import { api, type Health, type VideoInfo } from './lib/api';
 import { safeFileName } from './lib/format';
-import { askWhereToSave, saveToTarget } from './lib/saveFile';
+import { browserDownload } from './lib/download';
 import { Header } from './components/Header';
 import { Decorations, YellowSpark } from './components/Decorations';
 import { HeroIllustration } from './components/HeroIllustration';
 import { ResultPanel, ResultSkeleton } from './components/ResultPanel';
-import { FeatureCards, StickyNote } from './components/FeatureCards';
+import { FloatingNotes, StickyNote } from './components/FeatureCards';
+import { PhoneAccess } from './components/PhoneAccess';
 import type { Phase } from './components/DownloadStatus';
 
 const POLL_MS = 500;
@@ -64,21 +65,23 @@ export default function App() {
     if (!info) return;
     const option = info.options.find((o) => o.id === selected);
     if (!option) return;
-
-    // 1) Native Save window FIRST — must run inside the click, before any other await.
-    let target;
-    try {
-      target = await askWhereToSave(safeFileName(info.title), option.ext);
-    } catch (err) {
-      setPhase({ name: 'error', message: (err as Error).message });
-      return;
-    }
-    if (!target) return; // user pressed Cancel in the Save window
-
+    const laptop = health?.laptop ?? true;
     cancelledRef.current = false;
+
     try {
-      // 2) Server downloads + merges into a temp folder.
-      let job = await api.createJob(info.url, option.id);
+      // 1) Laptop: Windows folder picker first (the file is written straight into that folder).
+      let folder: string | null = null;
+      if (laptop) {
+        setPhase({ name: 'picking' });
+        folder = (await api.pickFolder()).folder;
+        if (!folder) {
+          setPhase(null); // cancelled the folder window
+          return;
+        }
+      }
+
+      // 2) Download (+ merge) on the laptop, polling for progress.
+      let job = await api.createJob(info.url, option.id, folder);
       jobIdRef.current = job.id;
       setPhase({ name: 'running', job });
       while (job.status === 'queued' || job.status === 'downloading' || job.status === 'processing') {
@@ -90,20 +93,19 @@ export default function App() {
       if (job.status === 'cancelled') return;
       if (job.status === 'error') throw new Error(job.error || 'yt-dlp could not download this quality.');
 
-      // 3) Stream the finished file into the folder the user picked.
-      const fileName = `${safeFileName(info.title)}.${option.ext}`;
-      setPhase({ name: 'saving', written: 0, total: job.filesize });
-      await saveToTarget(target, api.fileUrl(job.id), fileName, (written, total) =>
-        setPhase({ name: 'saving', written, total: total || job.filesize }),
-      );
-      // Fallback downloads are read by the browser asynchronously; keep the temp file for a while.
-      if (target.kind === 'picker') await api.deleteJob(job.id).catch(() => undefined);
-      setPhase({ name: 'saved', fileName: target.kind === 'picker' ? target.handle.name : fileName, size: job.filesize, viaPicker: target.kind === 'picker' });
+      // 3) Phone: hand the file to the phone browser's normal download (goes to Downloads).
+      const fileName = job.filename || `${safeFileName(info.title)}.${option.ext}`;
+      if (!laptop) browserDownload(api.fileUrl(job.id), fileName);
+      setPhase({ name: 'saved', jobId: job.id, fileName, size: job.filesize, folder: job.saved_to, option, elapsed: job.elapsed, videoLength: info.duration });
     } catch (err) {
       if (!cancelledRef.current) setPhase({ name: 'error', message: (err as Error).message });
     } finally {
       jobIdRef.current = null;
     }
+  }
+
+  function reveal(jobId: string) {
+    api.reveal(jobId).catch((err: Error) => setPhase({ name: 'error', message: err.message }));
   }
 
   async function cancel() {
@@ -115,13 +117,14 @@ export default function App() {
 
 
   return (
-    <div id="top" className="relative min-h-screen overflow-hidden bg-paper">
+    <div id="top" className="relative min-h-screen overflow-hidden bg-paper lg:h-screen">
       <Decorations />
+      <FloatingNotes />
       <StickyNote />
-      <Header />
+      <Header right={health?.laptop ? <PhoneAccess /> : null} />
 
-      <main className="relative z-10">
-        <section className="mx-auto flex w-full max-w-[1600px] flex-col items-center justify-between gap-12 px-6 py-8 md:px-12 lg:min-h-[calc(100vh-112px)] lg:flex-row lg:items-center lg:px-16 lg:py-6">
+      <main className="relative z-10 lg:h-full">
+        <section className="mx-auto flex w-full max-w-[1600px] flex-col items-center justify-between gap-12 px-6 py-8 md:px-12 lg:h-full lg:flex-row lg:items-center lg:px-16 lg:py-0">
           {/* LEFT: words + link form (≈48%) */}
           <div className="animate-slide-up flex w-full flex-col items-start lg:w-[48%]">
             <h1 className="hero-text relative mb-10">
@@ -206,6 +209,8 @@ export default function App() {
                 onDownload={download}
                 onCancel={cancel}
                 onReset={() => setPhase(null)}
+                onReveal={reveal}
+                laptop={health?.laptop ?? true}
               />
             ) : (
               <div className="animate-scale-in mx-auto h-[380px] max-w-[680px] md:h-[540px]">
@@ -215,7 +220,6 @@ export default function App() {
           </div>
         </section>
 
-        <FeatureCards />
       </main>
     </div>
   );

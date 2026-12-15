@@ -24,7 +24,9 @@ export function formatSpeed(bps: number): string {
 
 export function formatEta(sec: number | null): string {
   if (sec == null) return '';
-  return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s left` : `${sec}s left`;
+  const t = Math.round(sec);
+  if (t >= 3600) return `${Math.floor(t / 3600)}h ${Math.floor((t % 3600) / 60)}m left`;
+  return t >= 60 ? `${Math.floor(t / 60)}m ${t % 60}s left` : `${t}s left`;
 }
 
 /** Windows-safe file name (no \ / : * ? " < > |, no trailing dots/spaces). */

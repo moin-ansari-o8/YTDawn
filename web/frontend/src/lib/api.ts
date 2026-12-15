@@ -1,4 +1,5 @@
 // Typed wrappers around the Python API in web/server.py.
+// Requests from a phone are authorised by the ytdawn_key cookie the server sets after the QR link.
 
 export type Option = {
   id: string;
@@ -36,9 +37,13 @@ export type Job = {
   error: string | null;
   filename: string | null;
   filesize: number;
+  saved_to: string | null; // laptop: folder the file was saved into
+  elapsed: number;         // seconds since the download started
 };
 
-export type Health = { ok: boolean; ffmpeg: boolean; yt_dlp: string };
+export type Health = { ok: boolean; ffmpeg: boolean; yt_dlp: string; laptop: boolean; last_folder: string | null };
+
+export type PhoneLink = { url: string | null; qr: string | null; error?: string };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -55,8 +60,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<Health>('/api/health'),
   info: (url: string) => request<VideoInfo>('/api/info', { method: 'POST', body: JSON.stringify({ url }) }),
-  createJob: (url: string, optionId: string) =>
-    request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ url, option_id: optionId }) }),
+  createJob: (url: string, optionId: string, folder: string | null) =>
+    request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ url, option_id: optionId, folder }) }),
+  /** Opens the Windows "choose folder" dialog on the laptop. null = cancelled. */
+  pickFolder: () => request<{ folder: string | null }>('/api/pick-folder', { method: 'POST' }),
+  reveal: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}/reveal`, { method: 'POST' }),
+  phone: () => request<PhoneLink>('/api/phone'),
+  phoneReset: () => request<PhoneLink>('/api/phone/reset', { method: 'POST' }),
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
   deleteJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   fileUrl: (id: string) => `/api/jobs/${id}/file`,

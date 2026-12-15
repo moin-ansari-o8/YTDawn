@@ -1,16 +1,25 @@
 """
 YTDawn Web - local web app for downloading videos (with audio) or audio only, via yt-dlp.
 
-Run:  python server.py            (opens http://127.0.0.1:8765 in your browser)
+Run:  python server.py                 (opens http://127.0.0.1:8765 in your browser)
       python server.py --no-browser --port 9000
+
+On the laptop (127.0.0.1) the finished file is written straight into a folder you pick.
+Phones on the same Wi-Fi can use it too after scanning the QR code (needs the access key);
+they get the file as a normal browser download.
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import json
 import os
 import re
+import secrets
 import shutil
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -20,19 +29,24 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import segno
 import uvicorn
 import yt_dlp
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # ---------------------------------------------------------------- paths
-WEB_DIR = Path(__file__).parent.resolve()
-DIST_DIR = WEB_DIR / "frontend" / "dist"
-JOBS_DIR = WEB_DIR / ".jobs"
-JOB_TTL_SECONDS = 60 * 60  # finished job folders are deleted after 1 hour
+# APP_DIR: where the code + built UI live (PyInstaller unpacks into sys._MEIPASS).
+# DATA_DIR: writable place for temp downloads + settings (env YTDAWN_DATA, used by the .exe).
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)).resolve()
+DIST_DIR = APP_DIR / "frontend" / "dist"
+DATA_DIR = Path(os.environ.get("YTDAWN_DATA") or Path(__file__).parent).resolve()
+JOBS_DIR = DATA_DIR / ".jobs"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+JOB_TTL_SECONDS = 60 * 60  # finished temp downloads (phone path) are deleted after 1 hour
+PORT = 8765                # set in main()
 
 # ---------------------------------------------------------------- yt-dlp base options
 BASE_YDL_OPTS: dict[str, Any] = {
@@ -43,12 +57,68 @@ BASE_YDL_OPTS: dict[str, Any] = {
     "windowsfilenames": True,
     "js_runtimes": {"deno": {}, "node": {}},  # YouTube needs a JS runtime; Node is installed
     "socket_timeout": 20,
-    "retries": 5,
-    "fragment_retries": 5,
+    "retries": 10,
+    "fragment_retries": 10,
     "continuedl": True,
+    "updatetime": False,       # file date = when you downloaded it (not the upload date)
 }
 
 CODEC_RANK = {"avc1": 0, "vp9": 1, "vp09": 1, "av01": 2}  # lower = preferred (compatibility)
+
+# ---------------------------------------------------------------- settings (access key, last folder)
+_settings_lock = threading.Lock()
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_setting(key: str, value: Any) -> None:
+    with _settings_lock:
+        data = load_settings()
+        data[key] = value
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def access_key() -> str:
+    key = load_settings().get("access_key")
+    if not key:
+        key = secrets.token_urlsafe(9)
+        save_setting("access_key", key)
+    return key
+
+
+def lan_ip() -> str | None:
+    """IP of this laptop on the home network (no packet is actually sent)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
+
+
+def is_loopback(host: str | None) -> bool:
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
+def is_private(host: str | None) -> bool:
+    try:
+        return ipaddress.ip_address(host or "").is_private
+    except ValueError:
+        return False
+
+
+def is_laptop(request: Request) -> bool:
+    return is_loopback(request.client.host if request.client else None)
 
 
 # ================================================================ helpers
@@ -222,12 +292,14 @@ def clean_url(url: str) -> str:
     return url
 
 
+
 # ================================================================ jobs
 class Job:
-    def __init__(self, url: str, option: dict, title: str):
+    def __init__(self, url: str, option: dict, title: str, folder: Path | None):
         self.id = uuid.uuid4().hex[:12]
         self.url, self.option, self.title = url, option, title
-        self.dir = JOBS_DIR / self.id
+        self.folder = folder                                   # laptop: save straight here
+        self.dir = (folder / f".ytdawn-{self.id}") if folder else (JOBS_DIR / self.id)  # temp parts
         self.status = "queued"        # queued|downloading|processing|done|error|cancelled
         self.stage = "Waiting to start"
         self.downloaded = 0
@@ -236,6 +308,7 @@ class Job:
         self.eta: int | None = None
         self.error: str | None = None
         self.filepath: Path | None = None
+        self.started_at = time.time()
         self.finished_at: float | None = None
         self.cancel = threading.Event()
         self._done_bytes = 0          # bytes of finished parts (video part, then audio part)
@@ -250,6 +323,8 @@ class Job:
             "speed": self.speed, "eta": self.eta, "error": self.error,
             "filename": self.filepath.name if self.filepath else None,
             "filesize": self.filepath.stat().st_size if self.filepath and self.filepath.exists() else 0,
+            "saved_to": str(self.folder) if self.folder and self.status == "done" else None,
+            "elapsed": round((self.finished_at or time.time()) - self.started_at),
         }
 
 
@@ -259,6 +334,8 @@ EXECUTOR = ThreadPoolExecutor(max_workers=2)
 
 def run_job(job: Job) -> None:
     job.dir.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt" and job.folder:
+        subprocess.run(["attrib", "+h", str(job.dir)], capture_output=True)  # hide the temp folder
     opt = job.option
 
     def progress_hook(d: dict) -> None:
@@ -271,8 +348,13 @@ def run_job(job: Job) -> None:
             job.stage = "Downloading audio" if vcodec in (None, "none") else "Downloading video"
             job.downloaded = job._done_bytes + (d.get("downloaded_bytes") or 0)
             job.total = max(job.total, job._done_bytes + part_total)
-            job.speed = d.get("speed") or 0.0
-            job.eta = d.get("eta")
+            # yt-dlp's own speed/eta are per chunk (YouTube is fetched in ~10 MB pieces) and per
+            # part (video, then audio), so they jump to 0s and back. Smooth the speed and work out
+            # the time left from the WHOLE remaining size instead.
+            if d.get("speed"):
+                job.speed = d["speed"] if not job.speed else 0.15 * d["speed"] + 0.85 * job.speed
+            remaining = max(0, job.total - job.downloaded)
+            job.eta = int(remaining / job.speed) if job.speed > 0 and job.total else None
         elif d["status"] == "finished":
             job._done_bytes += d.get("total_bytes") or d.get("downloaded_bytes") or 0
             job.downloaded = job._done_bytes
@@ -284,12 +366,19 @@ def run_job(job: Job) -> None:
                 job.status, job.stage = "processing", "Merging video + audio (ffmpeg)"
             elif name == "ExtractAudio":
                 job.status, job.stage = "processing", "Converting audio (ffmpeg)"
+            elif name == "MoveFiles":
+                job.status, job.stage = "processing", "Moving into your folder"
 
+    # Video files get the quality in the name so 720p and 1080p of one video don't collide.
+    suffix = f" [{opt['label']}]" if opt["kind"] == "video" else ""
     ydl_opts = {
         **BASE_YDL_OPTS,
         "format": opt["format"],
-        "paths": {"home": str(job.dir), "temp": str(job.dir)},
-        "outtmpl": "%(title).150B.%(ext)s",
+        # parts are written to the temp folder; the finished file is moved to "home".
+        # In folder mode temp sits INSIDE the chosen folder, so that move is an instant rename.
+        "paths": {"home": str(job.folder or job.dir), "temp": str(job.dir)},
+        "outtmpl": "%(title).150B" + suffix.replace("%", "%%") + ".%(ext)s",
+        "overwrites": True,           # same video + same quality again: replace, don't silently skip
         "progress_hooks": [progress_hook],
         "postprocessor_hooks": [pp_hook],
     }
@@ -303,17 +392,29 @@ def run_job(job: Job) -> None:
     try:
         job.status, job.stage = "downloading", "Connecting to YouTube"
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([job.url])
-        files = [p for p in job.dir.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
-        wanted = [p for p in files if p.suffix.lower() == "." + opt["ext"]]
-        job.filepath = max(wanted or files, key=lambda p: p.stat().st_size)
-        job.status, job.stage = "done", "Ready to save"
+            info = ydl.extract_info(job.url, download=True)
+        final = None
+        candidates = [rd.get("filepath") for rd in (info or {}).get("requested_downloads") or []]
+        candidates.append((info or {}).get("filepath"))
+        for c in candidates:
+            if c and Path(c).exists() and Path(c).parent.resolve() == (job.folder or job.dir).resolve():
+                final = Path(c)
+        if final is None:  # fallback: biggest finished file in the output folder
+            home = job.folder or job.dir
+            files = [p for p in home.iterdir() if p.is_file() and p.suffix.lower() == "." + opt["ext"]]
+            final = max(files, key=lambda p: p.stat().st_mtime)
+        job.filepath = final
+        job.status, job.stage = "done", "Saved" if job.folder else "Ready to save"
+        if job.folder:
+            shutil.rmtree(job.dir, ignore_errors=True)
     except yt_dlp.utils.DownloadCancelled:
         job.status, job.stage = "cancelled", "Cancelled"
         shutil.rmtree(job.dir, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001 - surface any yt-dlp/ffmpeg error to the UI
         job.status, job.stage = "error", "Failed"
         job.error = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).replace("ERROR: ", "")[:400]
+        if job.folder:
+            shutil.rmtree(job.dir, ignore_errors=True)
     finally:
         job.finished_at = time.time()
 
@@ -322,13 +423,64 @@ def cleanup_old_jobs() -> None:
     now = time.time()
     for jid, job in list(JOBS.items()):
         if job.finished_at and now - job.finished_at > JOB_TTL_SECONDS:
-            shutil.rmtree(job.dir, ignore_errors=True)
+            if not job.folder:
+                shutil.rmtree(job.dir, ignore_errors=True)
             JOBS.pop(jid, None)
+
+
+# ================================================================ native folder picker (laptop only)
+_picker_lock = threading.Lock()
+
+
+def pick_folder_dialog(initial: str | None) -> str | None:
+    """Opens the Windows 'Select folder' dialog on the laptop, on top of the browser."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    with _picker_lock:  # one dialog at a time
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        root.update()
+        try:
+            folder = filedialog.askdirectory(
+                parent=root, title="YT Dawn - choose where to save",
+                initialdir=initial if initial and Path(initial).is_dir() else str(Path.home() / "Downloads"),
+                mustexist=True,
+            )
+        finally:
+            root.destroy()
+    return str(Path(folder)) if folder else None
 
 
 # ================================================================ API
 app = FastAPI(title="YTDawn Web")
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    """Laptop (127.0.0.1 / localhost) always allowed.
+    Other devices: only from a private home-network address AND with the access key,
+    given once as ?key=... (from the QR code) and then kept in a cookie."""
+    client = request.client.host if request.client else None
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+    if is_loopback(client):
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return await call_next(request)
+        return JSONResponse({"error": "Open http://127.0.0.1:%d" % PORT}, status_code=400)
+
+    key = access_key()
+    given = request.query_params.get("key") or request.headers.get("x-ytdawn-key") or request.cookies.get("ytdawn_key")
+    if is_private(client) and given and secrets.compare_digest(given, key):
+        response = await call_next(request)
+        if request.query_params.get("key"):
+            response.set_cookie("ytdawn_key", key, max_age=400 * 24 * 3600, httponly=True, samesite="lax")
+        return response
+    return HTMLResponse(
+        "<meta name=viewport content='width=device-width'><body style='font-family:sans-serif;padding:24px;background:#FFF9F2'>"
+        "<h2>YT &times; DAWN</h2><p>Open YT Dawn on your laptop, press the phone button and scan the QR code.</p></body>",
+        status_code=403,
+    )
 
 
 class InfoRequest(BaseModel):
@@ -338,11 +490,18 @@ class InfoRequest(BaseModel):
 class JobRequest(BaseModel):
     url: str
     option_id: str
+    folder: str | None = None
 
 
 @app.get("/api/health")
-def health() -> dict:
-    return {"ok": True, "ffmpeg": bool(shutil.which("ffmpeg")), "yt_dlp": yt_dlp.version.__version__}
+def health(request: Request) -> dict:
+    return {
+        "ok": True,
+        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "yt_dlp": yt_dlp.version.__version__,
+        "laptop": is_laptop(request),          # UI: folder picker on the laptop, plain download on a phone
+        "last_folder": load_settings().get("last_folder") if is_laptop(request) else None,
+    }
 
 
 @app.post("/api/info")
@@ -367,17 +526,34 @@ def api_info(req: InfoRequest) -> dict:
     }
 
 
+@app.post("/api/pick-folder")
+def api_pick_folder(request: Request) -> dict:
+    if not is_laptop(request):
+        raise HTTPException(403, "The folder picker only works on the laptop.")
+    folder = pick_folder_dialog(load_settings().get("last_folder"))
+    if folder:
+        save_setting("last_folder", folder)
+    return {"folder": folder}
+
+
 @app.post("/api/jobs")
-def api_create_job(req: JobRequest) -> dict:
+def api_create_job(req: JobRequest, request: Request) -> dict:
     cleanup_old_jobs()
     url = clean_url(req.url)
+    folder: Path | None = None
+    if req.folder:
+        if not is_laptop(request):
+            raise HTTPException(403, "Only the laptop can save into a folder.")
+        folder = Path(req.folder)
+        if not folder.is_dir():
+            raise HTTPException(400, "That folder doesn't exist any more. Pick it again.")
     info = extract(url)
     option = next((o for o in build_options(info) if o["id"] == req.option_id), None)
     if option is None:
         raise HTTPException(400, "That quality is no longer available. Fetch the link again.")
     if (option["kind"] == "video" or option.get("postprocess")) and not shutil.which("ffmpeg"):
         raise HTTPException(500, "ffmpeg was not found on PATH. Install it to merge video and audio.")
-    job = Job(url, option, info.get("title") or "video")
+    job = Job(url, option, info.get("title") or "video", folder)
     JOBS[job.id] = job
     EXECUTOR.submit(run_job, job)
     return job.public()
@@ -403,23 +579,61 @@ def api_job_file(job_id: str) -> FileResponse:
     return FileResponse(job.filepath, filename=job.filepath.name, media_type="application/octet-stream")
 
 
+@app.post("/api/jobs/{job_id}/reveal")
+def api_reveal(job_id: str, request: Request) -> dict:
+    """Opens Explorer with the finished file selected (laptop only)."""
+    if not is_laptop(request):
+        raise HTTPException(403, "Only available on the laptop.")
+    job = get_job(job_id)
+    if not job.filepath or not job.filepath.exists():
+        raise HTTPException(404, "The file was moved or deleted.")
+    if os.name == "nt":
+        subprocess.Popen(["explorer", "/select,", str(job.filepath)])
+    return {"ok": True}
+
+
 @app.delete("/api/jobs/{job_id}")
 def api_delete_job(job_id: str) -> dict:
     job = get_job(job_id)
     if job.status in ("queued", "downloading", "processing"):
-        job.cancel.set()               # run_job removes the folder when it stops
+        job.cancel.set()               # run_job removes the temp folder when it stops
     else:
-        shutil.rmtree(job.dir, ignore_errors=True)
+        if not job.folder:             # phone/temp copy only - never delete the user's saved file
+            shutil.rmtree(job.dir, ignore_errors=True)
         JOBS.pop(job_id, None)
     return {"ok": True}
 
 
+@app.get("/api/phone")
+def api_phone(request: Request) -> dict:
+    """Link + QR code (SVG) for opening YT Dawn on a phone on the same Wi-Fi."""
+    if not is_laptop(request):
+        raise HTTPException(403, "Only available on the laptop.")
+    ip = lan_ip()
+    if not ip:
+        return {"url": None, "qr": None, "error": "This laptop isn't connected to a Wi-Fi / network right now."}
+    url = f"http://{ip}:{PORT}/?key={access_key()}"
+    qr = segno.make(url, error="m").svg_inline(scale=5, border=2, dark="#161616", light="#FFFDF8")
+    return {"url": url, "qr": qr}
+
+
+@app.post("/api/phone/reset")
+def api_phone_reset(request: Request) -> dict:
+    """New access key: phones that scanned the old QR code lose access."""
+    if not is_laptop(request):
+        raise HTTPException(403, "Only available on the laptop.")
+    save_setting("access_key", secrets.token_urlsafe(9))
+    return api_phone(request)
+
+
 @app.post("/api/shutdown")
-def api_shutdown() -> dict:
-    """Stops the server (used by `run.py --stop`). Only reachable from this PC (TrustedHost + 127.0.0.1)."""
+def api_shutdown(request: Request) -> dict:
+    """Stops the server (used by `run.py --stop` and the tray's Quit)."""
+    if not is_laptop(request):
+        raise HTTPException(403, "Only available on the laptop.")
     for job in JOBS.values():
         job.cancel.set()
-    threading.Timer(0.3, lambda: os._exit(0)).start()
+    threading.Timer(0.5, lambda: os._exit(0)).start()
     return {"ok": True}
 
 
@@ -444,29 +658,40 @@ if DIST_DIR.exists():
 
 
 # ================================================================ entry point
-def main() -> None:
-    parser = argparse.ArgumentParser(description="YTDawn Web")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--no-browser", action="store_true")
-    args = parser.parse_args()
-
-    if sys.stdout is None or sys.stderr is None:  # started with pythonw (no console)
-        log = open(WEB_DIR / "ytdawn.log", "a", encoding="utf-8", buffering=1)
+def serve(port: int = 8765, open_browser: bool = True) -> None:
+    global PORT
+    PORT = port
+    if sys.stdout is None or sys.stderr is None:  # started with pythonw / the .exe (no console)
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log = open(DATA_DIR / "ytdawn.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
 
     shutil.rmtree(JOBS_DIR, ignore_errors=True)  # leftovers from a previous run
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    access_key()
     if not DIST_DIR.exists():
         print("!! frontend/dist is missing. Run:  cd frontend && npm install && npm run build")
     if not shutil.which("ffmpeg"):
         print("!! ffmpeg not found on PATH - video+audio merging will fail.")
 
-    url = f"http://127.0.0.1:{args.port}"
+    url = f"http://127.0.0.1:{port}"
     print(f"YTDawn Web running at {url}  (Ctrl+C to stop)")
-    if not args.no_browser:
+    if lan_ip():
+        print(f"Phones on the same Wi-Fi: use the phone button in the app (http://{lan_ip()}:{port})")
+    if open_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    # 0.0.0.0 so phones on the home Wi-Fi can connect; the guard middleware blocks everyone
+    # without the access key, and anything that isn't a private (home-network) address.
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning", log_config=None)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="YTDawn Web")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    serve(args.port, not args.no_browser)
 
 
 if __name__ == "__main__":

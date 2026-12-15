@@ -21,7 +21,7 @@ export function Decorations() {
       <div className="absolute -right-14 bottom-[360px] hidden lg:block h-[125px] w-[125px] rounded-full border-[3px] border-ink bg-[#62A9FF]" />
 
       {/* violet circle, bottom-left */}
-      <div className="absolute -left-20 bottom-24 h-[150px] w-[150px] rounded-full bg-violet" />
+      <div className="absolute -bottom-16 -left-20 h-[150px] w-[150px] rounded-full bg-violet" />
     </div>
   );
 }
