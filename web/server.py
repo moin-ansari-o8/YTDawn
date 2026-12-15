@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -25,7 +26,6 @@ import threading
 import time
 import uuid
 import webbrowser
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -45,8 +45,8 @@ DIST_DIR = APP_DIR / "frontend" / "dist"
 DATA_DIR = Path(os.environ.get("YTDAWN_DATA") or Path(__file__).parent).resolve()
 JOBS_DIR = DATA_DIR / ".jobs"
 SETTINGS_FILE = DATA_DIR / "settings.json"
+JOBS_FILE = DATA_DIR / "jobs.json"        # queue + history, so a restart resumes where it stopped
 JOB_TTL_SECONDS = 60 * 60  # finished temp downloads (phone path) are deleted after 1 hour
-FOLDER_JOB_TTL_SECONDS = 24 * 60 * 60  # saved-to-folder jobs stay in the list (memory only) for a day
 PORT = 8765                # set in main()
 
 # ---------------------------------------------------------------- yt-dlp base options
@@ -295,6 +295,15 @@ def clean_url(url: str) -> str:
 
 
 # ================================================================ jobs
+_order = itertools.count(1)
+
+
+def _order_bump(n: float) -> None:
+    """After loading jobs.json, keep new jobs after every loaded one."""
+    global _order
+    _order = itertools.count(max(int(n) + 1, next(_order)))
+
+
 class Job:
     def __init__(self, url: str, option: dict, info: dict, folder: Path | None):
         self.id = uuid.uuid4().hex[:12]
@@ -315,8 +324,36 @@ class Job:
         self.created_at = time.time()
         self.started_at: float | None = None   # set when the job leaves the queue
         self.finished_at: float | None = None
+        self.order = next(_order)     # queue order; smaller runs first (drag & drop changes it)
         self.cancel = threading.Event()
         self._done_bytes = 0          # bytes of finished parts (video part, then audio part)
+
+    # ---- persistence (jobs.json). Progress numbers are not saved; they come back on resume.
+    def to_disk(self) -> dict:
+        return {
+            "id": self.id, "url": self.url, "option": self.option, "folder": str(self.folder) if self.folder else None,
+            "title": self.title, "thumbnail": self.thumbnail, "duration": self.duration,
+            "status": self.status, "stage": self.stage, "error": self.error, "total": self.total,
+            "filepath": str(self.filepath) if self.filepath else None,
+            "created_at": self.created_at, "started_at": self.started_at, "finished_at": self.finished_at,
+            "order": self.order,
+        }
+
+    @classmethod
+    def from_disk(cls, d: dict) -> "Job":
+        job = cls(d["url"], d["option"], {"title": d.get("title"), "thumbnail": d.get("thumbnail"), "duration": d.get("duration")},
+                  Path(d["folder"]) if d.get("folder") else None)
+        job.id = d["id"]
+        job.dir = (job.folder / f".ytdawn-{job.id}") if job.folder else (JOBS_DIR / job.id)
+        job.status, job.stage, job.error = d.get("status", "queued"), d.get("stage", ""), d.get("error")
+        job.total = d.get("total") or job.total
+        job.filepath = Path(d["filepath"]) if d.get("filepath") else None
+        job.created_at = d.get("created_at") or time.time()
+        job.started_at, job.finished_at = d.get("started_at"), d.get("finished_at")
+        job.order = d.get("order", job.order)
+        if job.status in ACTIVE:      # the app was closed mid-download: queue it again, it resumes
+            job.status, job.stage, job.finished_at = "queued", "Resuming", None
+        return job
 
     def public(self) -> dict:
         pct = min(100.0, self.downloaded / self.total * 100) if self.total else 0.0
@@ -328,6 +365,7 @@ class Job:
             "speed": self.speed, "eta": self.eta, "error": self.error,
             "filename": self.filepath.name if self.filepath else None,
             "filesize": self.filepath.stat().st_size if self.filepath and self.filepath.exists() else 0,
+            "file_exists": bool(self.filepath and self.filepath.exists()),
             "saved_to": str(self.folder) if self.folder and self.status == "done" else None,
             "elapsed": round((self.finished_at or time.time()) - self.started_at) if self.started_at else 0,
             "position": queue_position(self),
@@ -340,22 +378,76 @@ class Job:
 
 
 JOBS: dict[str, Job] = {}
-# ONE worker = a real queue: downloads run one after another, each at full speed,
-# instead of several fighting over the same connection.
-EXECUTOR = ThreadPoolExecutor(max_workers=1)
 ACTIVE = ("queued", "downloading", "processing")
+_jobs_lock = threading.RLock()
+_wake = threading.Condition(_jobs_lock)
+_save_lock = threading.Lock()
+
+
+def waiting_jobs() -> list[Job]:
+    return sorted((j for j in JOBS.values() if j.status == "queued"), key=lambda j: j.order)
 
 
 def queue_position(job: Job) -> int:
     """1 = next to start. 0 = not waiting."""
     if job.status != "queued":
         return 0
-    waiting = sorted((j for j in JOBS.values() if j.status == "queued"), key=lambda j: j.created_at)
-    return next((i + 1 for i, j in enumerate(waiting) if j is job), 0)
+    return next((i + 1 for i, j in enumerate(waiting_jobs()) if j is job), 0)
+
+
+def save_jobs() -> None:
+    """Writes the queue + history to jobs.json (atomic replace)."""
+    with _jobs_lock:
+        data = [j.to_disk() for j in JOBS.values() if j.status != "cancelled"]
+    try:
+        with _save_lock:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = JOBS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(JOBS_FILE)
+    except OSError as exc:
+        print("!! could not save jobs.json:", exc)
+
+
+def load_jobs() -> None:
+    try:
+        data = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for d in data:
+        try:
+            job = Job.from_disk(d)
+        except (KeyError, TypeError):
+            continue
+        JOBS[job.id] = job
+        _order_bump(job.order)
+
+
+def worker() -> None:
+    """ONE worker = a real queue: downloads run one after another, each at full speed,
+    in the order shown in the app (drag & drop changes it)."""
+    while True:
+        with _wake:
+            while not waiting_jobs():
+                _wake.wait()
+            job = waiting_jobs()[0]
+            job.status, job.stage = "downloading", "Starting"
+        save_jobs()
+        try:
+            run_job(job)
+        finally:
+            save_jobs()
+
+
+def submit(job: Job) -> None:
+    with _wake:
+        JOBS[job.id] = job
+        _wake.notify()
+    save_jobs()
 
 
 def run_job(job: Job) -> None:
-    if job.cancel.is_set():           # cancelled while it was still waiting in the queue
+    if job.cancel.is_set():           # cancelled just as it was picked from the queue
         job.status, job.stage, job.finished_at = "cancelled", "Cancelled", time.time()
         return
     job.started_at = time.time()
@@ -404,7 +496,8 @@ def run_job(job: Job) -> None:
         # In folder mode temp sits INSIDE the chosen folder, so that move is an instant rename.
         "paths": {"home": str(job.folder or job.dir), "temp": str(job.dir)},
         "outtmpl": "%(title).150B" + suffix.replace("%", "%%") + ".%(ext)s",
-        "overwrites": True,           # same video + same quality again: replace, don't silently skip
+        # no "overwrites": that would also turn off resuming. A half-done download (app closed,
+        # PC restarted) continues from its .part file; an identical finished file is kept.
         "progress_hooks": [progress_hook],
         "postprocessor_hooks": [pp_hook],
     }
@@ -448,8 +541,8 @@ def run_job(job: Job) -> None:
 def cleanup_old_jobs() -> None:
     now = time.time()
     for jid, job in list(JOBS.items()):
-        ttl = FOLDER_JOB_TTL_SECONDS if job.folder else JOB_TTL_SECONDS
-        if job.status == "cancelled" or (job.finished_at and now - job.finished_at > ttl):
+        # folder jobs are history: they stay until removed in the app. Phone copies expire.
+        if job.status == "cancelled" or (not job.folder and job.finished_at and now - job.finished_at > JOB_TTL_SECONDS):
             if not job.folder:
                 shutil.rmtree(job.dir, ignore_errors=True)
             JOBS.pop(jid, None)
@@ -528,6 +621,7 @@ def health(request: Request) -> dict:
         "yt_dlp": yt_dlp.version.__version__,
         "laptop": is_laptop(request),          # UI: folder picker on the laptop, plain download on a phone
         "last_folder": load_settings().get("last_folder") if is_laptop(request) else None,
+        "features": ["queue-order", "history"],
     }
 
 
@@ -581,8 +675,7 @@ def api_create_job(req: JobRequest, request: Request) -> dict:
     if (option["kind"] == "video" or option.get("postprocess")) and not shutil.which("ffmpeg"):
         raise HTTPException(500, "ffmpeg was not found on PATH. Install it to merge video and audio.")
     job = Job(url, option, info, folder)
-    JOBS[job.id] = job
-    EXECUTOR.submit(run_job, job)
+    submit(job)
     return job.public()
 
 
@@ -593,6 +686,25 @@ def api_jobs(request: Request) -> list[dict]:
     laptop = is_laptop(request)
     jobs = [j for j in JOBS.values() if j.status != "cancelled" and (laptop or not j.folder)]
     return [j.public() for j in sorted(jobs, key=lambda j: j.created_at, reverse=True)]
+
+
+class OrderRequest(BaseModel):
+    ids: list[str]
+
+
+@app.post("/api/queue/order")
+def api_queue_order(req: OrderRequest) -> dict:
+    """Drag & drop: the waiting downloads, in the new order (first = next to start)."""
+    with _jobs_lock:
+        waiting = waiting_jobs()
+        slots = sorted(j.order for j in waiting)          # reuse the same order numbers
+        by_id = {j.id: j for j in waiting}
+        ordered = [by_id[i] for i in req.ids if i in by_id]
+        ordered += [j for j in waiting if j not in ordered]  # anything the page didn't know about
+        for job, slot in zip(ordered, slots):
+            job.order = slot
+    save_jobs()
+    return {"ok": True}
 
 
 def get_job(job_id: str) -> Job:
@@ -634,11 +746,14 @@ def api_delete_job(job_id: str) -> dict:
     if job.status in ACTIVE:
         job.cancel.set()
         if job.status == "queued":     # not started yet: drop it from the list right away
-            job.status, job.stage, job.finished_at = "cancelled", "Cancelled", time.time()               # run_job removes the temp folder when it stops
+            job.status, job.stage, job.finished_at = "cancelled", "Cancelled", time.time()
+            if job.dir.exists():       # a resumed job may already have parts
+                shutil.rmtree(job.dir, ignore_errors=True)               # run_job removes the temp folder when it stops
     else:
         if not job.folder:             # phone/temp copy only - never delete the user's saved file
             shutil.rmtree(job.dir, ignore_errors=True)
         JOBS.pop(job_id, None)
+    save_jobs()
     return {"ok": True}
 
 
@@ -705,8 +820,12 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
 
-    shutil.rmtree(JOBS_DIR, ignore_errors=True)  # leftovers from a previous run
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    load_jobs()
+    for d in JOBS_DIR.iterdir():                  # phone temp folders nobody owns any more
+        if d.is_dir() and d.name not in JOBS:
+            shutil.rmtree(d, ignore_errors=True)
+    threading.Thread(target=worker, daemon=True, name="ytdawn-queue").start()
     access_key()
     if not DIST_DIR.exists():
         print("!! frontend/dist is missing. Run:  cd frontend && npm install && npm run build")

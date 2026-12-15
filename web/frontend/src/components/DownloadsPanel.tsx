@@ -1,129 +1,252 @@
-import { useState } from 'react';
-import { ChevronDown, CircleCheck, Clock, FolderOpen, Plus, RotateCcw, Smartphone, TriangleAlert, X } from 'lucide-react';
+import { useState, type DragEvent } from 'react';
+import {
+  ArrowDown, ArrowUp, Ban, ChevronDown, CircleCheck, Clock, FolderOpen, GripVertical, Loader2, Plus, RotateCcw,
+  Smartphone, Trash2, TriangleAlert, X,
+} from 'lucide-react';
 import type { Job } from '../lib/api';
+import type { HistoryItem, HistoryStatus } from '../lib/history';
 import { formatBytes, formatDuration, formatEta, formatSpeed } from '../lib/format';
 
 const ACTIVE = ['queued', 'downloading', 'processing'];
-export const isActive = (j: Job) => ACTIVE.includes(j.status);
+export const isActive = (j: { status: string }) => ACTIVE.includes(j.status);
+export const isRunning = (j: { status: string }) => j.status === 'downloading' || j.status === 'processing';
 
-type Actions = {
+const PANEL = 'animate-scale-in relative flex flex-col border-[3px] border-ink bg-cream-white shadow-neo-lg lg:max-h-[calc(100vh-230px)]';
+
+// =============================================================== QUEUE
+type QueueProps = {
+  jobs: Job[];                       // active jobs only
+  tabs: React.ReactNode;
+  canReorder: boolean;
+  onReorder: (ids: string[]) => void;
   onCancel: (job: Job) => void;
-  onDismiss: (job: Job) => void;
-  onRetry: (job: Job) => void;
-  onReveal: (job: Job) => void;
-  onSaveToPhone: (job: Job) => void;
+  onNewLink: () => void;
+  newLinkLabel: string;
 };
 
-type Props = Actions & { jobs: Job[]; laptop: boolean; onClearFinished: () => void; onNewLink: () => void; newLinkLabel: string; tabs: React.ReactNode };
+/** Downloading on top, then the waiting line 1, 2, 3… (drag to change the order). */
+export function QueuePanel({ jobs, tabs, canReorder, onReorder, onCancel, onNewLink, newLinkLabel }: QueueProps) {
+  const running = jobs.filter(isRunning);
+  const waiting = jobs.filter((j) => j.status === 'queued').sort((a, b) => a.position - b.position);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
 
-// The download queue. Same panel look as "Video found": 3px ink border, hard shadow,
-// rotated sticker as the title. Downloads run one after another on the laptop.
-export function DownloadsPanel({ jobs, laptop, onClearFinished, onNewLink, newLinkLabel, tabs, ...actions }: Props) {
-  const finished = jobs.filter((j) => !isActive(j)).length;
-  // newest finished download opens its report; older ones stay folded
-  const newestDone = jobs.find((j) => j.status === 'done')?.id;
+  function move(ids: string[], from: number, to: number) {
+    const next = [...ids];
+    const [it] = next.splice(from, 1);
+    next.splice(to, 0, it);
+    onReorder(next);
+  }
+
+  function drop(e: DragEvent, targetId: string) {
+    e.preventDefault();
+    const ids = waiting.map((j) => j.id);
+    if (dragId && dragId !== targetId) move(ids, ids.indexOf(dragId), ids.indexOf(targetId));
+    setDragId(null);
+    setOverId(null);
+  }
 
   return (
-    <section className="animate-scale-in relative flex flex-col border-[3px] border-ink bg-cream-white shadow-neo-lg lg:max-h-[calc(100vh-230px)]" aria-label="Downloads">
+    <section className={PANEL} aria-label="Download queue">
       {tabs}
-
-      <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-6 pb-2 pt-9 md:px-7">
-        {jobs.map((j) => (
-          <JobCard key={j.id} job={j} laptop={laptop} openByDefault={j.id === newestDone} {...actions} />
+      <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overflow-x-hidden px-6 pb-3 pt-9 md:px-7">
+        {running.map((j) => (
+          <div key={j.id}>
+            <SectionLabel>Downloading now</SectionLabel>
+            <article className="rounded-xl border-2 border-ink bg-white p-3 shadow-neo-sm">
+              <CardHead job={j} onClose={() => onCancel(j)} closeLabel="Cancel download" />
+              <Progress job={j} />
+            </article>
+          </div>
         ))}
+
+        {waiting.length > 0 && (
+          <div>
+            <SectionLabel>
+              Up next · {waiting.length}
+              {canReorder && waiting.length > 1 && <span className="ml-2 normal-case tracking-normal text-ink-muted/80">drag to change the order</span>}
+            </SectionLabel>
+            <ol className="grid min-w-0 grid-cols-1 gap-2">
+              {waiting.map((j, i) => (
+                <li
+                  key={j.id}
+                  draggable={canReorder}
+                  onDragStart={(e) => { setDragId(j.id); e.dataTransfer.effectAllowed = 'move'; }}
+                  onDragOver={(e) => { if (dragId) { e.preventDefault(); setOverId(j.id); } }}
+                  onDragLeave={() => setOverId((o) => (o === j.id ? null : o))}
+                  onDrop={(e) => drop(e, j.id)}
+                  onDragEnd={() => { setDragId(null); setOverId(null); }}
+                  className={`flex min-w-0 items-center gap-2 rounded-xl border-2 border-ink bg-white p-2 pr-3 shadow-neo-sm transition ${
+                    dragId === j.id ? 'opacity-40' : ''
+                  } ${overId === j.id && dragId !== j.id ? 'bg-yellow-soft ring-2 ring-ink ring-offset-2 ring-offset-cream-white' : ''} ${canReorder ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                >
+                  {canReorder && <GripVertical className="h-5 w-5 shrink-0 text-ink-muted" aria-hidden="true" />}
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border-2 border-ink bg-yellow font-mono text-xs font-bold">{i + 1}</span>
+                  <Thumb src={j.thumbnail} className="w-16" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold" title={j.title}>{j.title}</p>
+                    <p className="font-mono text-xs text-ink-muted">
+                      {j.option.label} · {j.option.tag}{j.option.size ? ` · ${formatBytes(j.option.size)}` : ''}
+                    </p>
+                  </div>
+                  {canReorder && (
+                    <div className="flex shrink-0 flex-col">
+                      <button disabled={i === 0} onClick={() => move(waiting.map((w) => w.id), i, i - 1)} aria-label="Move up" title="Move up" className="rounded p-0.5 hover:bg-cream-dark disabled:opacity-25">
+                        <ArrowUp className="h-3.5 w-3.5" strokeWidth={3} />
+                      </button>
+                      <button disabled={i === waiting.length - 1} onClick={() => move(waiting.map((w) => w.id), i, i + 1)} aria-label="Move down" title="Move down" className="rounded p-0.5 hover:bg-cream-dark disabled:opacity-25">
+                        <ArrowDown className="h-3.5 w-3.5" strokeWidth={3} />
+                      </button>
+                    </div>
+                  )}
+                  <button onClick={() => onCancel(j)} title="Remove from queue" aria-label="Remove from queue" className="shrink-0 rounded-full p-1.5 hover:bg-cream-dark">
+                    <X className="h-4 w-4" strokeWidth={3} />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t-2 border-dashed border-ink/20 px-6 py-4 md:px-7">
+      <Footer>
         <button onClick={onNewLink} className="btn-tactile inline-flex items-center gap-2 rounded-full border-2 border-ink bg-yellow px-5 py-2.5 text-sm font-bold shadow-neo-sm">
           <Plus className="h-4 w-4" strokeWidth={3} /> {newLinkLabel}
         </button>
-        {finished > 0 && (
-          <button onClick={onClearFinished} className="rounded-full px-3 py-2 font-mono text-xs font-bold text-ink-muted hover:bg-cream-dark hover:text-ink">
-            Clear finished
-          </button>
-        )}
-      </div>
+      </Footer>
     </section>
   );
 }
 
-function JobCard({ job, laptop, openByDefault, onCancel, onDismiss, onRetry, onReveal, onSaveToPhone }: Actions & { job: Job; laptop: boolean; openByDefault: boolean }) {
-  const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = open ?? openByDefault;
-  const o = job.option;
-  const bg = job.status === 'done' ? 'bg-card-green' : job.status === 'error' ? 'bg-coral-soft/40' : 'bg-white';
+// =============================================================== HISTORY
+type HistoryProps = {
+  items: HistoryItem[];
+  tabs: React.ReactNode;
+  laptop: boolean;
+  onRemove: (item: HistoryItem) => void;
+  onClear: () => void;
+  onRetry: (item: HistoryItem) => void;
+  onReveal: (item: HistoryItem) => void;
+  onSaveToPhone: (item: HistoryItem) => void;
+};
+
+/** Everything downloaded from this browser, newest first, with a tick per status. */
+export function HistoryPanel({ items: all, tabs, laptop, onRemove, onClear, onRetry, onReveal, onSaveToPhone }: HistoryProps) {
+  // downloading first, then the waiting line in order, then everything finished (newest first)
+  const rank = (h: HistoryItem) => (isRunning(h) ? 0 : h.status === 'queued' ? 1 : 2);
+  const items = [...all].sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? a.position - b.position : b.created - a.created));
+  // the newest finished download starts open, so its report is right there
+  const [openId, setOpenId] = useState<string | null>(() => items.find((i) => i.status === 'done')?.id ?? null);
+  const done = items.filter((i) => i.status === 'done').length;
 
   return (
-    <article className={`rounded-xl border-2 border-ink p-3 shadow-neo-sm ${bg}`}>
-      {/* top row: thumbnail, title, quality, close/cancel */}
-      <div className="flex gap-3">
-        <div className="relative w-24 shrink-0 self-start overflow-hidden rounded-lg border-2 border-ink bg-ink">
-          {job.thumbnail ? <img src={job.thumbnail} alt="" className="aspect-video w-full object-cover" referrerPolicy="no-referrer" /> : <div className="aspect-video w-full" />}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="line-clamp-2 text-sm font-bold leading-snug" title={job.title}>{job.title}</p>
-          <p className="mt-1 font-mono text-xs text-ink-muted">
-            {o.label} · {o.tag}{o.size ? ` · ${formatBytes(job.filesize || o.size)}` : ''}
-          </p>
-        </div>
-        {isActive(job) ? (
-          <button onClick={() => onCancel(job)} title="Cancel" aria-label="Cancel download" className="self-start rounded-full p-1.5 hover:bg-cream-dark">
-            <X className="h-4 w-4" strokeWidth={3} />
-          </button>
-        ) : (
-          <button onClick={() => onDismiss(job)} title="Remove from list" aria-label="Remove from list" className="self-start rounded-full p-1.5 hover:bg-ink/10">
-            <X className="h-4 w-4" strokeWidth={3} />
-          </button>
-        )}
+    <section className={PANEL} aria-label="Download history">
+      {tabs}
+      <div className="-mx-1 flex min-h-0 flex-col overflow-y-auto overflow-x-hidden px-6 pb-3 pt-9 md:px-7">
+        <SectionLabel>{items.length} downloads · {done} saved</SectionLabel>
+        {items.length === 0 && <p className="py-6 text-center text-sm text-ink-muted">Nothing downloaded yet.</p>}
+        <ul className="divide-y-2 divide-dashed divide-ink/15 rounded-xl border-2 border-ink bg-white shadow-neo-sm">
+          {items.map((h) => {
+            const open = openId === h.id;
+            return (
+              <li key={h.id} className="p-2.5">
+                <div className="flex items-center gap-3">
+                  <StatusTick status={h.status} />
+                  <button
+                    onClick={() => setOpenId(open ? null : h.id)}
+                    aria-expanded={open}
+                    className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left hover:bg-cream"
+                  >
+                    <Thumb src={h.thumbnail} className="w-14" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold" title={h.title}>{h.title}</span>
+                      <span className="block font-mono text-xs text-ink-muted">
+                        {h.option.label} · {statusText(h)} · {when(h.created)}
+                      </span>
+                    </span>
+                    <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} strokeWidth={3} />
+                  </button>
+                </div>
+                {open && (
+                  <div className="ml-9 mt-2">
+                    {h.status === 'done' && <Report item={h} />}
+                    {h.status === 'error' && <p className="break-words text-xs text-ink-soft">{h.error}</p>}
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {h.status === 'done' && laptop && h.saved_to && (
+                        <SmallBtn onClick={() => onReveal(h)} yellow><FolderOpen className="h-3.5 w-3.5" strokeWidth={2.5} /> Show in folder</SmallBtn>
+                      )}
+                      {h.status === 'done' && !laptop && (
+                        <SmallBtn onClick={() => onSaveToPhone(h)} yellow><Smartphone className="h-3.5 w-3.5" strokeWidth={2.5} /> Save again</SmallBtn>
+                      )}
+                      {(h.status === 'error' || h.status === 'stopped' || h.status === 'cancelled') && (
+                        <SmallBtn onClick={() => onRetry(h)} yellow><RotateCcw className="h-3.5 w-3.5" strokeWidth={2.5} /> Download again</SmallBtn>
+                      )}
+                      {!isActive(h) && (
+                        <SmallBtn onClick={() => onRemove(h)}><Trash2 className="h-3.5 w-3.5" strokeWidth={2.5} /> Remove from history</SmallBtn>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       </div>
-
-      {job.status === 'queued' && (
-        <p className="mt-3 flex items-center gap-2 font-mono text-xs font-bold text-ink-muted">
-          <Clock className="h-4 w-4" strokeWidth={2.5} />
-          {job.position === 1 ? 'Up next' : `Waiting · #${job.position} in line`}
-        </p>
-      )}
-
-      {(job.status === 'downloading' || job.status === 'processing') && <Progress job={job} />}
-
-      {job.status === 'error' && (
-        <div className="mt-3">
-          <p className="flex items-center gap-2 text-sm font-bold"><TriangleAlert className="h-4 w-4" strokeWidth={2.5} /> Download failed</p>
-          <p className="mt-1 break-words text-xs text-ink-soft">{job.error}</p>
-          <button onClick={() => onRetry(job)} className="btn-tactile mt-2 inline-flex items-center gap-2 rounded-full border-2 border-ink bg-white px-4 py-1.5 text-xs font-bold shadow-neo-sm">
-            <RotateCcw className="h-3.5 w-3.5" strokeWidth={2.5} /> Try again
+      {items.some((i) => !isActive(i)) && (
+        <Footer>
+          <p className="text-xs text-ink-muted">Removing from history never deletes your files.</p>
+          <button onClick={onClear} className="rounded-full px-3 py-2 font-mono text-xs font-bold text-ink-muted hover:bg-cream-dark hover:text-ink">
+            Clear history
           </button>
-        </div>
+        </Footer>
       )}
+    </section>
+  );
+}
 
-      {job.status === 'done' && (
-        <div className="mt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-auto inline-flex items-center gap-1.5 font-display text-sm font-bold">
-              <CircleCheck className="h-4 w-4 text-green" strokeWidth={2.5} /> Saved
-            </span>
-            {laptop && job.saved_to ? (
-              <button onClick={() => onReveal(job)} className="btn-tactile inline-flex items-center gap-1.5 rounded-full border-2 border-ink bg-yellow px-3 py-1 text-xs font-bold shadow-neo-sm">
-                <FolderOpen className="h-3.5 w-3.5" strokeWidth={2.5} /> Show in folder
-              </button>
-            ) : (
-              <button onClick={() => onSaveToPhone(job)} className="btn-tactile inline-flex items-center gap-1.5 rounded-full border-2 border-ink bg-yellow px-3 py-1 text-xs font-bold shadow-neo-sm">
-                <Smartphone className="h-3.5 w-3.5" strokeWidth={2.5} /> Save again
-              </button>
-            )}
-            <button onClick={() => setOpen(!expanded)} aria-expanded={expanded} className="inline-flex items-center gap-1 rounded-full px-2 py-1 font-mono text-xs font-bold hover:bg-ink/10">
-              Details <ChevronDown className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`} strokeWidth={3} />
-            </button>
-          </div>
-          {expanded && <Report job={job} />}
-        </div>
-      )}
-    </article>
+// =============================================================== pieces
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return <p className="mb-2 font-mono text-xs font-bold uppercase tracking-wider text-ink-muted">{children}</p>;
+}
+
+function Footer({ children }: { children: React.ReactNode }) {
+  return <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t-2 border-dashed border-ink/20 px-6 py-4 md:px-7">{children}</div>;
+}
+
+function SmallBtn({ onClick, yellow, children }: { onClick: () => void; yellow?: boolean; children: React.ReactNode }) {
+  return (
+    <button onClick={onClick} className={`btn-tactile inline-flex items-center gap-1.5 rounded-full border-2 border-ink px-3 py-1 text-xs font-bold shadow-neo-sm ${yellow ? 'bg-yellow' : 'bg-white'}`}>
+      {children}
+    </button>
+  );
+}
+
+function Thumb({ src, className }: { src: string | null; className: string }) {
+  return (
+    <span className={`relative block shrink-0 overflow-hidden rounded-md border-2 border-ink bg-ink ${className}`}>
+      {src ? <img src={src} alt="" className="aspect-video w-full object-cover" referrerPolicy="no-referrer" draggable={false} /> : <span className="block aspect-video w-full" />}
+    </span>
+  );
+}
+
+function CardHead({ job, onClose, closeLabel }: { job: Job; onClose: () => void; closeLabel: string }) {
+  const o = job.option;
+  return (
+    <div className="flex gap-3">
+      <Thumb src={job.thumbnail} className="w-24 self-start" />
+      <div className="min-w-0 flex-1">
+        <p className="line-clamp-2 text-sm font-bold leading-snug" title={job.title}>{job.title}</p>
+        <p className="mt-1 font-mono text-xs text-ink-muted">{o.label} · {o.tag}{o.size ? ` · ${formatBytes(job.total || o.size)}` : ''}</p>
+      </div>
+      <button onClick={onClose} title={closeLabel} aria-label={closeLabel} className="self-start rounded-full p-1.5 hover:bg-cream-dark">
+        <X className="h-4 w-4" strokeWidth={3} />
+      </button>
+    </div>
   );
 }
 
 function Progress({ job }: { job: Job }) {
-  const indeterminate = job.status === 'processing';
+  const indeterminate = job.status === 'processing' || !job.total;
   const stats = [job.total ? `${formatBytes(job.downloaded)} / ${formatBytes(job.total)}` : '', formatSpeed(job.speed), formatEta(job.eta)].filter(Boolean).join(' · ');
   return (
     <div className="mt-3" role="status" aria-live="polite">
@@ -139,20 +262,57 @@ function Progress({ job }: { job: Job }) {
   );
 }
 
+function StatusTick({ status }: { status: HistoryStatus }) {
+  const base = 'grid h-6 w-6 shrink-0 place-items-center rounded-full border-2 border-ink';
+  switch (status) {
+    case 'done':
+      return <span className={`${base} bg-green text-white`} title="Downloaded"><CircleCheck className="h-4 w-4" strokeWidth={3} /></span>;
+    case 'downloading':
+    case 'processing':
+      return <span className={`${base} bg-violet-soft`} title="Downloading"><Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={3} /></span>;
+    case 'queued':
+      return <span className={`${base} bg-yellow`} title="Waiting in queue"><Clock className="h-3.5 w-3.5" strokeWidth={3} /></span>;
+    case 'error':
+      return <span className={`${base} bg-coral-soft`} title="Failed"><TriangleAlert className="h-3.5 w-3.5" strokeWidth={3} /></span>;
+    default:
+      return <span className={`${base} bg-cream-dark`} title="Stopped"><Ban className="h-3.5 w-3.5" strokeWidth={3} /></span>;
+  }
+}
+
+function statusText(h: HistoryItem): string {
+  switch (h.status) {
+    case 'done': return `Saved${h.filesize ? ' · ' + formatBytes(h.filesize) : ''}`;
+    case 'downloading': return `Downloading ${Math.floor(h.percent)}%`;
+    case 'processing': return 'Merging';
+    case 'queued': return h.position ? `Waiting #${h.position}` : 'Waiting';
+    case 'error': return 'Failed';
+    case 'cancelled': return 'Cancelled';
+    default: return 'Stopped';
+  }
+}
+
+function when(createdSec: number): string {
+  const d = new Date(createdSec * 1000);
+  const today = new Date().toDateString() === d.toDateString();
+  return today
+    ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
 /** The line-by-line report of a finished download. */
-function Report({ job }: { job: Job }) {
-  const o = job.option;
+function Report({ item }: { item: HistoryItem }) {
+  const o = item.option;
   const rows: [string, string][] = [
-    ['File', job.filename ?? ''],
+    ['File', item.filename ?? ''],
     ['Quality', `${o.label} · ${o.tag}`],
     ['Format', o.kind === 'video' ? `${o.ext.toUpperCase()} · ${o.detail}` : o.detail],
-    ['Size', formatBytes(job.filesize)],
-    ...(job.duration ? [['Length', formatDuration(job.duration)] as [string, string]] : []),
-    ['Saved in', job.saved_to ?? 'Phone › Downloads'],
-    ['Took', formatTook(job.elapsed)],
+    ['Size', formatBytes(item.filesize)],
+    ...(item.duration ? [['Length', formatDuration(item.duration)] as [string, string]] : []),
+    ['Saved in', item.saved_to ?? 'Phone › Downloads'],
+    ['Took', formatTook(item.elapsed)],
   ];
   return (
-    <dl className="animate-scale-in mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 border-t-2 border-dashed border-ink/20 pt-3 text-sm">
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-lg border-2 border-ink/10 bg-card-green px-3 py-2 text-sm">
       {rows.map(([k, v]) => (
         <div key={k} className="contents">
           <dt className="font-mono text-xs font-bold uppercase tracking-wider text-ink-muted">{k}</dt>

@@ -7,10 +7,12 @@ import { Header } from './components/Header';
 import { Decorations, YellowSpark } from './components/Decorations';
 import { HeroIllustration } from './components/HeroIllustration';
 import { ResultPanel, ResultSkeleton, type Adding } from './components/ResultPanel';
-import { DownloadsPanel, isActive } from './components/DownloadsPanel';
+import { HistoryPanel, QueuePanel, isActive } from './components/DownloadsPanel';
+import { loadHistory, mergeHistory, removeFromHistory, type HistoryItem } from './lib/history';
 import { FloatingNotes, StickyNote } from './components/FeatureCards';
 import { PhoneAccess } from './components/PhoneAccess';
 import { PanelTabs, type View } from './components/PanelTabs';
+import { MenuButton } from './components/MenuButton';
 
 const FAST_POLL_MS = 700;   // while something is downloading
 const SLOW_POLL_MS = 4000;  // idle: still notice downloads added from another tab or the phone
@@ -26,31 +28,43 @@ export default function App() {
   const [adding, setAdding] = useState<Adding>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>(loadHistory);
   const [jobsError, setJobsError] = useState<string | null>(null);
   const [view, setView] = useState<View>('video');
   const inputRef = useRef<HTMLInputElement>(null);
   const laptop = health?.laptop ?? true;
+  const canReorder = !!health?.features?.includes('queue-order');
 
   useEffect(() => {
     api.health().then(setHealth).catch(() => setHealth(null));
   }, []);
 
-  // ---- the download list lives on the server, so it survives a page refresh and new tabs
+  // ---- the queue lives on the server (survives refresh / new tabs); history also in this browser
   const refreshJobs = useCallback(async () => {
     try {
-      setJobs(await api.jobs());
+      const list = await api.jobs();
+      setJobs(list);
+      setHistory((h) => mergeHistory(h, list));
       setJobsError(null);
     } catch (err) {
       setJobsError((err as Error).message);
     }
   }, []);
 
-  const anyActive = jobs.some(isActive);
+  const active = jobs.filter(isActive);
+  const anyActive = active.length > 0;
   useEffect(() => {
     refreshJobs();
     const t = setInterval(refreshJobs, anyActive ? FAST_POLL_MS : SLOW_POLL_MS);
     return () => clearInterval(t);
   }, [anyActive, refreshJobs]);
+
+  // the queue just emptied while you were looking at it: show the history (with the report)
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (wasActive.current && !anyActive) setView((v) => (v === 'queue' ? 'history' : v));
+    wasActive.current = anyActive;
+  }, [anyActive]);
 
   // Phone: when a download finishes, hand it to the phone browser once (goes to Downloads).
   useEffect(() => {
@@ -123,7 +137,7 @@ export default function App() {
       await api.createJob(info.url, option.id, folder);
       await refreshJobs();
       newLink();           // the video is queued: clear it so the next link can be pasted
-      setView('downloads');
+      setView('queue');
     } catch (err) {
       setAddError((err as Error).message);
     } finally {
@@ -131,57 +145,78 @@ export default function App() {
     }
   }
 
-  async function retry(job: Job) {
+  async function reorder(ids: string[]) {
+    // show the new order at once, then tell the server
+    const pos = new Map(ids.map((id, i) => [id, i + 1]));
+    setJobs((list) => list.map((j) => (pos.has(j.id) ? { ...j, position: pos.get(j.id)! } : j)));
     try {
-      await api.createJob(job.url, job.option.id, job.folder);
-      await api.deleteJob(job.id).catch(() => undefined);
+      await api.queueOrder(ids);
     } catch (err) {
       setJobsError((err as Error).message);
     }
     refreshJobs();
   }
 
-  async function removeJob(job: Job) {
-    setJobs((list) => list.filter((j) => j.id !== job.id || isActive(j)));
+  async function cancel(job: Job) {
+    setJobs((list) => list.filter((j) => j.id !== job.id));
+    setHistory((h) => mergeHistory(h, [{ ...job, status: 'cancelled' }]));
     await api.deleteJob(job.id).catch(() => undefined);
     refreshJobs();
   }
 
-  async function clearFinished() {
-    const done = jobs.filter((j) => !isActive(j));
-    setJobs((list) => list.filter(isActive));
-    await Promise.all(done.map((j) => api.deleteJob(j.id).catch(() => undefined)));
+  async function retry(item: HistoryItem) {
+    try {
+      await api.createJob(item.url, item.option.id, item.folder);
+      setHistory((h) => removeFromHistory(h, [item.id]));
+      await api.deleteJob(item.id).catch(() => undefined);
+      setView('queue');
+    } catch (err) {
+      setJobsError((err as Error).message);
+    }
     refreshJobs();
   }
 
-  function reveal(job: Job) {
-    api.reveal(job.id).catch((err: Error) => setJobsError(err.message));
+  async function removeItems(items: HistoryItem[]) {
+    const ids = items.filter((i) => !isActive(i)).map((i) => i.id);
+    setHistory((h) => removeFromHistory(h, ids));
+    // the server forgets them too; it never deletes a saved file
+    await Promise.all(ids.map((id) => api.deleteJob(id).catch(() => undefined)));
   }
 
-  function saveToPhone(job: Job) {
+  function reveal(item: HistoryItem) {
+    api.reveal(item.id).catch((err: Error) => setJobsError(err.message));
+  }
+
+  function saveToPhone(job: { id: string; filename: string | null; title: string; option: { ext: string } }) {
     browserDownload(api.fileUrl(job.id), job.filename || `${safeFileName(job.title)}.${job.option.ext}`);
   }
 
-  const queued = jobs.filter(isActive).length;
-  // which panel is on screen: the found video, the download list, or neither
-  const showVideo = !!info && (view === 'video' || jobs.length === 0);
-  const showDownloads = jobs.length > 0 && (!info || view === 'downloads');
+  // ---- which panel is on screen. A tab that has nothing to show falls back to the next one.
+  const available: Record<View, boolean> = { video: !!info, queue: anyActive, history: history.length > 0 };
+  const shown: View | null = available[view]
+    ? view
+    : available.video ? 'video'
+    : available.queue ? 'queue'
+    : view === 'history' && available.history ? 'history'
+    : null;
   const tabs = (
-    <PanelTabs
-      view={showVideo ? 'video' : 'downloads'}
-      onChange={setView}
-      hasVideo={!!info}
-      downloads={jobs.length}
-      active={queued}
-    />
+    <PanelTabs view={shown ?? 'video'} onChange={setView} hasVideo={!!info} active={active.length} history={history.length} />
   );
+  const openHistory = () => setView('history');
 
   return (
     <div id="top" className="relative min-h-screen overflow-hidden bg-paper lg:h-screen">
       <Decorations />
       <FloatingNotes />
       <StickyNote />
-      <Header right={health?.laptop ? <PhoneAccess /> : null} />
+      <Header
+        right={
+          <div className="flex items-center gap-3">
+            <MenuButton active={active.length} history={history.length} onOpen={openHistory} onQueue={() => setView('queue')} />
+            {health?.laptop ? <PhoneAccess /> : null}
+          </div>
+        }
+      />
 
       <main className="relative z-10 lg:h-full">
         <section className="mx-auto flex w-full max-w-[1600px] flex-col items-center justify-between gap-12 px-6 py-8 md:px-12 lg:h-full lg:flex-row lg:items-center lg:px-16 lg:py-0">
@@ -260,7 +295,7 @@ export default function App() {
           <div className="w-full lg:mt-10 lg:w-[50%]">
             {fetching ? (
               <ResultSkeleton />
-            ) : showVideo && info ? (
+            ) : shown === 'video' && info ? (
               <ResultPanel
                 info={info}
                 selected={selected}
@@ -269,22 +304,29 @@ export default function App() {
                 addError={addError}
                 onDownload={download}
                 laptop={laptop}
-                queued={queued}
+                queued={active.length}
                 tabs={tabs}
               />
-            ) : showDownloads ? (
-              <DownloadsPanel
-                jobs={jobs}
+            ) : shown === 'queue' ? (
+              <QueuePanel
+                jobs={active}
+                tabs={tabs}
+                canReorder={canReorder}
+                onReorder={reorder}
+                onCancel={cancel}
+                onNewLink={info ? () => setView('video') : newLink}
+                newLinkLabel={info ? 'Back to the video found' : 'Add another video'}
+              />
+            ) : shown === 'history' ? (
+              <HistoryPanel
+                items={history}
+                tabs={tabs}
                 laptop={laptop}
-                onCancel={removeJob}
-                onDismiss={removeJob}
+                onRemove={(i) => removeItems([i])}
+                onClear={() => removeItems(history)}
                 onRetry={retry}
                 onReveal={reveal}
                 onSaveToPhone={saveToPhone}
-                onClearFinished={clearFinished}
-                onNewLink={info ? () => setView('video') : newLink}
-                newLinkLabel={info ? 'Back to the video found' : 'Add another video'}
-                tabs={tabs}
               />
             ) : (
               <div className="animate-scale-in mx-auto h-[380px] max-w-[680px] md:h-[540px]">

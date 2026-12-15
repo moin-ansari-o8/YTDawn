@@ -49,7 +49,7 @@ export type Job = {
   folder: string | null;   // laptop: folder chosen for it
 };
 
-export type Health = { ok: boolean; ffmpeg: boolean; yt_dlp: string; laptop: boolean; last_folder: string | null };
+export type Health = { ok: boolean; ffmpeg: boolean; yt_dlp: string; laptop: boolean; last_folder: string | null; features?: string[] };
 
 export type PhoneLink = { url: string | null; qr: string | null; error?: string };
 
@@ -78,6 +78,8 @@ export const api = {
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
   /** Every download, newest first (a phone only gets its own). */
   jobs: () => request<Job[]>('/api/jobs'),
+  /** Drag & drop: the waiting downloads in their new order. */
+  queueOrder: (ids: string[]) => request<{ ok: boolean }>('/api/queue/order', { method: 'POST', body: JSON.stringify({ ids }) }),
   deleteJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   fileUrl: (id: string) => `/api/jobs/${id}/file`,
 };

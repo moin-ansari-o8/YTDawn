@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 export function Header({ right }: { right?: ReactNode }) {
   return (
-    <header className="relative z-20 mx-auto flex w-full lg:absolute lg:inset-x-0 lg:top-0 max-w-[1600px] items-center justify-between px-6 py-6 md:px-12 lg:px-16">
+    <header className="relative z-40 mx-auto flex w-full lg:absolute lg:inset-x-0 lg:top-0 max-w-[1600px] items-center justify-between px-6 py-6 md:px-12 lg:px-16">
       {/* Logo — same structure as MATH × AI: yellow icon + wordmark + mono subtitle */}
       <a href="/" className="flex flex-col" aria-label="YT × DAWN home">
         <span className="flex items-center gap-2">

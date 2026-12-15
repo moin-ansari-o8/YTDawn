@@ -28,7 +28,7 @@ export function FloatingNotes() {
 /** The "good videos" note: the original small square note, pinned top-right and floating. */
 export function StickyNote() {
   return (
-    <div className="pointer-events-none absolute right-[120px] top-6 z-30 hidden -rotate-3 select-none xl:block" aria-hidden="true">
+    <div className="pointer-events-none absolute right-[176px] top-6 z-30 hidden -rotate-3 select-none xl:block" aria-hidden="true">
       <div className="animate-float-slow" style={{ animationDelay: '-2s' }}>
         <div className="relative w-[118px] bg-[#FFE36A] px-3 pb-3 pt-4 text-center font-display text-[0.9rem] font-bold uppercase leading-tight text-ink shadow-[3px_4px_0_rgba(22,22,22,0.12)]">
           <span className="absolute -top-2 left-1/2 h-4 w-12 -translate-x-1/2 -rotate-2 bg-white/60 shadow-[0_1px_0_rgba(22,22,22,0.08)]" />
