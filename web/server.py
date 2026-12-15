@@ -8,8 +8,10 @@ Run:  python server.py            (opens http://127.0.0.1:8765 in your browser)
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -412,6 +414,15 @@ def api_delete_job(job_id: str) -> dict:
     return {"ok": True}
 
 
+@app.post("/api/shutdown")
+def api_shutdown() -> dict:
+    """Stops the server (used by `run.py --stop`). Only reachable from this PC (TrustedHost + 127.0.0.1)."""
+    for job in JOBS.values():
+        job.cancel.set()
+    threading.Timer(0.3, lambda: os._exit(0)).start()
+    return {"ok": True}
+
+
 @app.exception_handler(HTTPException)
 async def http_error(_, exc: HTTPException) -> JSONResponse:
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
@@ -438,6 +449,11 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+
+    if sys.stdout is None or sys.stderr is None:  # started with pythonw (no console)
+        log = open(WEB_DIR / "ytdawn.log", "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or log
+        sys.stderr = sys.stderr or log
 
     shutil.rmtree(JOBS_DIR, ignore_errors=True)  # leftovers from a previous run
     JOBS_DIR.mkdir(parents=True, exist_ok=True)

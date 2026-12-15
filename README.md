@@ -531,7 +531,8 @@ Made with ❤️ for efficient YouTube downloading
 
 ## 🌐 Web app (video + audio, pick quality, choose folder)
 
-1. Double-click **`ytdawn-web.bat`**. The first start creates `web\.venv` and installs the Python packages.
+1. One time: right-click **`install-shortcuts.ps1`** > Run with PowerShell. This adds a **YT Dawn** icon to your Desktop and Start menu. (Or double-click **`ytdawn-web.bat`** to run it in a console.)
+   Clicking the icon starts YT Dawn silently in the background; clicking it again just reopens the tab. Start menu > **Stop YT Dawn** stops it.
 2. The browser opens http://127.0.0.1:8765. Paste a link, press **Find qualities**, pick a quality, press **Download**, and choose the folder in the Save window.
 
 Needs Python 3.10+, ffmpeg on PATH, and Node.js (yt-dlp uses it for YouTube). Use Chrome or Edge for the folder picker.
