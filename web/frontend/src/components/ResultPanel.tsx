@@ -1,4 +1,4 @@
-import { Download, Eye, ListOrdered, Loader2, TriangleAlert, User } from 'lucide-react';
+import { Download, Eye, Loader2, TriangleAlert, User } from 'lucide-react';
 import type { VideoInfo } from '../lib/api';
 import { formatBytes, formatDuration, formatViews } from '../lib/format';
 import { QualityPicker } from './QualityPicker';
@@ -14,25 +14,18 @@ type Props = {
   onDownload: () => void;
   laptop: boolean;
   queued: number;          // downloads still running/waiting
-  onShowQueue: () => void;
+  tabs: React.ReactNode;   // the title stickers / tabs
 };
 
 // Visual = MATH × AI "InteractivePanel": 3px ink border, cream-white fill, big hard shadow,
 // rotated sticker on the top-left corner as the panel title.
-export function ResultPanel({ info, selected, onSelect, adding, addError, onDownload, laptop, queued, onShowQueue }: Props) {
+export function ResultPanel({ info, selected, onSelect, adding, addError, onDownload, laptop, queued, tabs }: Props) {
   const option = info.options.find((o) => o.id === selected);
   const busy = adding !== null;
 
   return (
     <section className="animate-scale-in relative flex flex-col border-[3px] border-ink bg-cream-white shadow-neo-lg lg:max-h-[calc(100vh-230px)]" aria-label="Video found">
-      <div className="absolute -left-3 -top-4 z-10 -rotate-2 border-2 border-ink bg-yellow px-4 py-1.5 text-xs font-bold uppercase tracking-wider shadow-neo-sm">
-        Video found
-      </div>
-      {queued > 0 && (
-        <button onClick={onShowQueue} className="absolute -top-4 left-44 z-10 inline-flex items-center gap-1.5 rotate-1 border-2 border-ink bg-violet-soft px-3 py-1.5 text-xs font-bold uppercase tracking-wider shadow-neo-sm hover:-translate-y-0.5">
-          <ListOrdered className="h-3.5 w-3.5" strokeWidth={3} /> {queued} downloading
-        </button>
-      )}
+      {tabs}
 
       <div className="flex min-h-0 flex-col gap-5 p-5 pt-9 md:p-6 md:pt-9">
         {/* video card */}

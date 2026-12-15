@@ -10,6 +10,7 @@ import { ResultPanel, ResultSkeleton, type Adding } from './components/ResultPan
 import { DownloadsPanel, isActive } from './components/DownloadsPanel';
 import { FloatingNotes, StickyNote } from './components/FeatureCards';
 import { PhoneAccess } from './components/PhoneAccess';
+import { PanelTabs, type View } from './components/PanelTabs';
 
 const FAST_POLL_MS = 700;   // while something is downloading
 const SLOW_POLL_MS = 4000;  // idle: still notice downloads added from another tab or the phone
@@ -26,6 +27,7 @@ export default function App() {
   const [addError, setAddError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [jobsError, setJobsError] = useState<string | null>(null);
+  const [view, setView] = useState<View>('video');
   const inputRef = useRef<HTMLInputElement>(null);
   const laptop = health?.laptop ?? true;
 
@@ -71,6 +73,7 @@ export default function App() {
       return;
     }
     setFetching(true);
+    setView('video');
     setFetchError(null);
     setAddError(null);
     setInfo(null);
@@ -119,7 +122,8 @@ export default function App() {
       setAdding('creating');
       await api.createJob(info.url, option.id, folder);
       await refreshJobs();
-      newLink(); // the panel switches to the download list; paste the next link any time
+      newLink();           // the video is queued: clear it so the next link can be pasted
+      setView('downloads');
     } catch (err) {
       setAddError((err as Error).message);
     } finally {
@@ -159,6 +163,18 @@ export default function App() {
   }
 
   const queued = jobs.filter(isActive).length;
+  // which panel is on screen: the found video, the download list, or neither
+  const showVideo = !!info && (view === 'video' || jobs.length === 0);
+  const showDownloads = jobs.length > 0 && (!info || view === 'downloads');
+  const tabs = (
+    <PanelTabs
+      view={showVideo ? 'video' : 'downloads'}
+      onChange={setView}
+      hasVideo={!!info}
+      downloads={jobs.length}
+      active={queued}
+    />
+  );
 
   return (
     <div id="top" className="relative min-h-screen overflow-hidden bg-paper lg:h-screen">
@@ -244,7 +260,7 @@ export default function App() {
           <div className="w-full lg:mt-10 lg:w-[50%]">
             {fetching ? (
               <ResultSkeleton />
-            ) : info ? (
+            ) : showVideo && info ? (
               <ResultPanel
                 info={info}
                 selected={selected}
@@ -254,9 +270,9 @@ export default function App() {
                 onDownload={download}
                 laptop={laptop}
                 queued={queued}
-                onShowQueue={newLink}
+                tabs={tabs}
               />
-            ) : jobs.length ? (
+            ) : showDownloads ? (
               <DownloadsPanel
                 jobs={jobs}
                 laptop={laptop}
@@ -266,7 +282,9 @@ export default function App() {
                 onReveal={reveal}
                 onSaveToPhone={saveToPhone}
                 onClearFinished={clearFinished}
-                onNewLink={newLink}
+                onNewLink={info ? () => setView('video') : newLink}
+                newLinkLabel={info ? 'Back to the video found' : 'Add another video'}
+                tabs={tabs}
               />
             ) : (
               <div className="animate-scale-in mx-auto h-[380px] max-w-[680px] md:h-[540px]">

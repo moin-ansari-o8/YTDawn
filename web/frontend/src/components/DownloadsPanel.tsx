@@ -14,21 +14,18 @@ type Actions = {
   onSaveToPhone: (job: Job) => void;
 };
 
-type Props = Actions & { jobs: Job[]; laptop: boolean; onClearFinished: () => void; onNewLink: () => void };
+type Props = Actions & { jobs: Job[]; laptop: boolean; onClearFinished: () => void; onNewLink: () => void; newLinkLabel: string; tabs: React.ReactNode };
 
 // The download queue. Same panel look as "Video found": 3px ink border, hard shadow,
 // rotated sticker as the title. Downloads run one after another on the laptop.
-export function DownloadsPanel({ jobs, laptop, onClearFinished, onNewLink, ...actions }: Props) {
-  const active = jobs.filter(isActive).length;
-  const finished = jobs.length - active;
+export function DownloadsPanel({ jobs, laptop, onClearFinished, onNewLink, newLinkLabel, tabs, ...actions }: Props) {
+  const finished = jobs.filter((j) => !isActive(j)).length;
   // newest finished download opens its report; older ones stay folded
   const newestDone = jobs.find((j) => j.status === 'done')?.id;
 
   return (
     <section className="animate-scale-in relative flex flex-col border-[3px] border-ink bg-cream-white shadow-neo-lg lg:max-h-[calc(100vh-230px)]" aria-label="Downloads">
-      <div className="absolute -left-3 -top-4 z-10 -rotate-2 border-2 border-ink bg-yellow px-4 py-1.5 text-xs font-bold uppercase tracking-wider shadow-neo-sm">
-        Downloads{active ? ` · ${active} in queue` : ''}
-      </div>
+      {tabs}
 
       <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-6 pb-2 pt-9 md:px-7">
         {jobs.map((j) => (
@@ -38,7 +35,7 @@ export function DownloadsPanel({ jobs, laptop, onClearFinished, onNewLink, ...ac
 
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t-2 border-dashed border-ink/20 px-6 py-4 md:px-7">
         <button onClick={onNewLink} className="btn-tactile inline-flex items-center gap-2 rounded-full border-2 border-ink bg-yellow px-5 py-2.5 text-sm font-bold shadow-neo-sm">
-          <Plus className="h-4 w-4" strokeWidth={3} /> Add another video
+          <Plus className="h-4 w-4" strokeWidth={3} /> {newLinkLabel}
         </button>
         {finished > 0 && (
           <button onClick={onClearFinished} className="rounded-full px-3 py-2 font-mono text-xs font-bold text-ink-muted hover:bg-cream-dark hover:text-ink">
