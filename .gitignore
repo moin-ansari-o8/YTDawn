@@ -44,3 +44,4 @@ web/data/
 
 !web/frontend/dist/
 !web/frontend/dist/**
+release-new/

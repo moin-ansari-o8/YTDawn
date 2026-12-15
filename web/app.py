@@ -25,13 +25,20 @@ import webbrowser
 import zipfile
 from pathlib import Path
 
-PORT = 8765
+PORT = int(os.environ.get("YTDAWN_PORT") or 8765)   # env override is for testing a second copy
 URL = f"http://127.0.0.1:{PORT}"
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "YTDawn"
 os.environ.setdefault("YTDAWN_DATA", str(DATA))
 PYLIB = DATA / "pylib"                 # updated yt-dlp lives here
 UPDATE_STAMP = DATA / "yt-dlp-checked"
 UPDATED_PACKAGES = ("yt_dlp", "yt_dlp_ejs")
+
+# The shareable build ships ffmpeg (joins video + audio) and deno (YouTube needs a JavaScript
+# runtime) in a "bin" folder next to YTDawn.exe. Put it first on PATH so yt-dlp finds them,
+# so the app works on a PC that has neither installed.
+_BIN = Path(sys.executable).parent / "bin" if getattr(sys, "frozen", False) else None
+if _BIN and _BIN.is_dir():
+    os.environ["PATH"] = str(_BIN) + os.pathsep + os.environ.get("PATH", "")
 
 
 # ---------------------------------------------------------------- use the updated yt-dlp if present
@@ -147,7 +154,7 @@ def main() -> None:
     _activate_updated_ytdlp()
     import server                 # imports yt_dlp (updated one if present)
 
-    threading.Thread(target=server.serve, kwargs={"port": PORT, "open_browser": True}, daemon=True).start()
+    threading.Thread(target=server.serve, kwargs={"port": PORT, "open_browser": "--no-browser" not in sys.argv}, daemon=True).start()
     threading.Thread(target=update_ytdlp_in_background, daemon=True).start()
     run_tray()
 
