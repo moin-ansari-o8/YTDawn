@@ -35,6 +35,13 @@ export function mergeHistory(prev: HistoryItem[], jobs: Job[]): HistoryItem[] {
   const byId = new Map(prev.map((h) => [h.id, h]));
   for (const j of jobs) byId.set(j.id, { ...byId.get(j.id), ...j, seen: now });
   const onServer = new Set(jobs.map((j) => j.id));
+  // the same video + quality + folder queued again (retry, or moved over after an app update):
+  // the older, unfinished entry is replaced by the new one instead of showing twice
+  const key = (h: { url: string; option: { id: string }; folder: string | null }) => `${h.url}|${h.option.id}|${h.folder ?? ''}`;
+  const liveKeys = new Set(jobs.map(key));
+  for (const h of [...byId.values()]) {
+    if (!onServer.has(h.id) && h.status !== 'done' && liveKeys.has(key(h))) byId.delete(h.id);
+  }
   const list = [...byId.values()].map((h) =>
     // the server no longer knows a download that was still running: it was stopped
     !onServer.has(h.id) && ['queued', 'downloading', 'processing'].includes(h.status) ? { ...h, status: 'stopped' as const } : h,
