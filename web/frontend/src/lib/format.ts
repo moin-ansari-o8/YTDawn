@@ -1,0 +1,34 @@
+export function formatBytes(bytes: number): string {
+  if (!bytes) return '0 MB';
+  const mb = bytes / 1024 / 1024;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+}
+
+export function formatDuration(seconds: number): string {
+  if (!seconds) return '';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return `${h ? h + ':' : ''}${mm}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatViews(n: number): string {
+  if (!n) return '';
+  return Intl.NumberFormat('en', { notation: 'compact' }).format(n) + ' views';
+}
+
+export function formatSpeed(bps: number): string {
+  return bps ? `${formatBytes(bps)}/s` : '';
+}
+
+export function formatEta(sec: number | null): string {
+  if (sec == null) return '';
+  return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s left` : `${sec}s left`;
+}
+
+/** Windows-safe file name (no \ / : * ? " < > |, no trailing dots/spaces). */
+export function safeFileName(title: string): string {
+  const clean = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+  return (clean || 'video').slice(0, 150);
+}

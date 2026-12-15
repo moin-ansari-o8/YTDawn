@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+/* ================================================================
+   DESIGN SYSTEM — copied from M:\hehe\ai-ml\src\index.css (MATH × AI)
+   Neo-brutalist: cream paper, 2-3px ink borders, hard offset shadows
+   ================================================================ */
+@theme {
+  --color-cream:       #FFF7ED;
+  --color-cream-dark:  #F5EDE0;
+  --color-cream-white: #FFFDF8;
+  --color-paper:       #FFF9F2;   /* LandingPage background */
+
+  --color-ink:         #161616;
+  --color-ink-soft:    #3A3A3A;
+  --color-ink-muted:   #6B6B6B;
+
+  --color-yellow:      #FFD43B;
+  --color-yellow-soft: #FFE88A;
+  --color-violet:      #6257E8;
+  --color-violet-soft: #8B83F0;
+  --color-blue:        #6C8CFF;
+  --color-blue-soft:   #9BB0FF;
+  --color-pink:        #F04F91;
+  --color-pink-soft:   #F77DB2;
+  --color-green:       #5BC54A;
+  --color-green-soft:  #8DD880;
+  --color-coral:       #FF5C5C;
+  --color-coral-soft:  #FF8A8A;
+
+  /* pastel card fills from the reference landing.png feature cards */
+  --color-card-cream: #FFF4D9;
+  --color-card-blue:  #E3EEFF;
+  --color-card-pink:  #FDE4EE;
+  --color-card-green: #E2F5E9;
+
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
+  --font-body:    'Inter', system-ui, sans-serif;
+  --font-mono:    'JetBrains Mono', ui-monospace, monospace;
+
+  --shadow-neo-sm: 3px 3px 0px #161616;
+  --shadow-neo-md: 4px 4px 0px #161616;
+  --shadow-neo-lg: 6px 6px 0px #161616;
+  --shadow-neo-xl: 8px 8px 0px #161616;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-font-smoothing: antialiased; }
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  line-height: 1.6;
+  color: var(--color-ink);
+  background: var(--color-paper);
+  overflow-x: hidden;
+}
+
+h1, h2, h3, h4 { font-family: var(--font-display); font-weight: 700; line-height: 1.05; letter-spacing: -0.03em; }
+
+/* in the base layer so utilities like outline-none on the URL input can override it */
+@layer base {
+  :focus-visible { outline: 3px solid var(--color-violet); outline-offset: 3px; }
+}
+::selection { background: var(--color-yellow); color: var(--color-ink); }
+
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-track { background: var(--color-cream-dark); }
+::-webkit-scrollbar-thumb { background: var(--color-ink); border: 2px solid var(--color-cream-dark); }
+
+/* hero headline — same as .hero-text in MATH × AI */
+.hero-text {
+  font-family: var(--font-display);
+  font-size: clamp(3.25rem, 7.5vw, 7rem);
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+}
+
+.annotation-label {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-ink-muted);
+}
+
+/* tactile buttons — identical behaviour to MATH × AI .btn-tactile */
+.btn-tactile { transition: transform 100ms ease-out, box-shadow 100ms ease-out; cursor: pointer; }
+.btn-tactile:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: var(--shadow-neo-md); }
+.btn-tactile:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--color-ink) !important; }
+
+/* striped progress fill */
+.progress-stripes {
+  background-image: repeating-linear-gradient(-45deg, rgba(22,22,22,.14) 0 10px, transparent 10px 20px);
+  background-size: 28px 28px;
+  animation: stripes 1s linear infinite;
+}
+
+@keyframes stripes { to { background-position: 28px 0; } }
+@keyframes float-slow { 0%,100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-12px) rotate(2deg); } }
+@keyframes float-medium { 0%,100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-8px) rotate(-3deg); } }
+@keyframes slide-up-fade { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: none; } }
+@keyframes scale-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+
+.animate-float-slow   { animation: float-slow 6s ease-in-out infinite; }
+.animate-float-medium { animation: float-medium 4s ease-in-out infinite; }
+.animate-slide-up     { animation: slide-up-fade .6s cubic-bezier(0,0,.2,1) both; }
+.animate-scale-in     { animation: scale-in .4s cubic-bezier(.34,1.56,.64,1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

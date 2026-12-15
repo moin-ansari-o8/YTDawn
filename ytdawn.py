@@ -41,9 +41,31 @@ class YTDawn:
         with open(self.json_file, "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=2, ensure_ascii=False)
 
-    def get_download_path(self):
+    def get_root_folder_gui(self):
+        """Prompt user for root download directory using a GUI."""
+        import tkinter as tk
+        from tkinter import filedialog
+        
+        root = tk.Tk()
+        root.withdraw() # Hide the main window
+        root.attributes('-topmost', True) # Bring the dialog to the front
+        print("\n📂 Please select a root folder for your downloads in the popup window...")
+        folder_selected = filedialog.askdirectory(parent=root, title="Select Root Download Folder")
+        root.destroy()
+        return folder_selected
+
+    def get_download_path(self, interactive=False):
         """Get the download path from meta or use default"""
         default_path = self.data.get("meta", {}).get("default-path", "downloads")
+        
+        if interactive and default_path == "downloads":
+            # First time setup via GUI
+            new_path = self.get_root_folder_gui()
+            if new_path:
+                default_path = new_path
+                self.data.setdefault("meta", {})["default-path"] = default_path
+                self.save_json()
+
         Path(default_path).mkdir(parents=True, exist_ok=True)
         return default_path
 
@@ -113,7 +135,9 @@ class YTDawn:
         """Fetch video title from YouTube using yt-dlp (silent, fast)"""
         try:
             cmd = [
-                "yt-dlp",
+                sys.executable,
+                "-m",
+                "yt_dlp",
                 "--get-title",
                 "--no-warnings",
                 "--no-playlist",
@@ -139,7 +163,9 @@ class YTDawn:
         """Fetch title and filesize from YouTube (silent)"""
         try:
             cmd = [
-                "yt-dlp",
+                sys.executable,
+                "-m",
+                "yt_dlp",
                 "--no-warnings",
                 "--no-playlist",
                 "--dump-json",
@@ -203,9 +229,9 @@ class YTDawn:
             return f"{mb / 1024:.1f} GB"
         return f"{mb:.1f} MB"
 
-    def download_audio(self, link, title=""):
+    def download_audio(self, link, title="", custom_path=None):
         """Download audio using yt-dlp with minimal output"""
-        download_path = self.get_download_path()
+        download_path = custom_path if custom_path else self.get_download_path()
 
         # Display title (truncated to 30 chars)
         display_title = title if title else link
@@ -214,7 +240,9 @@ class YTDawn:
         print(f"\n▶ {display_title}")
 
         cmd = [
-            "yt-dlp",
+            sys.executable,
+            "-m",
+            "yt_dlp",
             "-x",
             "-f",
             "bestaudio",
@@ -243,10 +271,14 @@ class YTDawn:
             )
 
             last_progress = ""
+            error_log = []
             for line in process.stdout:
                 line = line.strip()
                 if not line:
                     continue
+
+                if "ERROR:" in line or "WARNING:" in line and "ffmpeg" in line.lower():
+                    error_log.append(line)
 
                 # Filter progress lines
                 if "[download]" in line and "%" in line:
@@ -283,7 +315,12 @@ class YTDawn:
                 print("Completed\n")
                 return True, title
             else:
-                print(f"\nFailed\n")
+                print(f"\nFailed")
+                if error_log:
+                    print("  Reason:")
+                    for err in error_log[-3:]: # Show last 3 relevant errors
+                        print(f"  > {err}")
+                print()
                 return False, ""
 
         except FileNotFoundError:
@@ -294,43 +331,35 @@ class YTDawn:
             print(f"\nFailed: {str(e)}\n")
             return False, ""
 
-    def download_video(self, link):
-        """Download video - Currently not implemented"""
-        print("📹 Video download is not yet implemented.")
-        print("   Currently only audio downloads are supported.")
+    def download_video(self, link, title="", custom_path=None):
+        """Download best video + best audio and merge them into one MP4 (needs ffmpeg)."""
+        download_path = custom_path if custom_path else self.get_download_path()
+        display_title = title if title else link
+        if len(display_title) > 30:
+            display_title = display_title[:30] + "..."
+        print(f"\n▶ {display_title}")
+        cmd = [
+            sys.executable, "-m", "yt_dlp",
+            "-f", "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*+ba/b",
+            "--merge-output-format", "mp4",
+            "-P", download_path,
+            "--continue", "--no-warnings", "--no-playlist",
+            "--quiet", "--progress", "--newline",
+            link,
+        ]
+        try:
+            result = subprocess.run(cmd, text=True, capture_output=True,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except Exception as e:
+            print(f"\nFailed: {e}\n")
+            return False, ""
+        if result.returncode == 0:
+            print("Completed\n")
+            return True, title
+        print("\nFailed")
+        for err in [l for l in (result.stdout + result.stderr).splitlines() if "ERROR" in l][-3:]:
+            print(f"  > {err}")
         return False, ""
-
-    def normalize_links(self, media_type):
-        """Normalize manually added links - ensure all fields exist"""
-        links = self.data.get(media_type, {}).get("links", [])
-        modified = False
-
-        for item in links:
-            # Ensure required fields exist
-            if "link" not in item:
-                continue  # Skip invalid entries
-
-            if "is_downloaded" not in item:
-                item["is_downloaded"] = False
-                modified = True
-
-            if "format" not in item:
-                item["format"] = "opus" if media_type == "audio" else ""
-                modified = True
-
-            if "path" not in item:
-                item["path"] = ""
-                modified = True
-
-            # Title will be fetched automatically when downloading
-            if "title" not in item:
-                item["title"] = ""
-                modified = True
-
-        if modified:
-            self.save_json()
-
-        return modified
 
     def process_downloads(self, media_type):
         """Process all pending downloads with clean preview and download phases"""
@@ -475,7 +504,7 @@ class YTDawn:
                 if media_type == "audio":
                     success, fetched_title = self.download_audio(link, title)
                 elif media_type == "video":
-                    success, fetched_title = self.download_video(link)
+                    success, fetched_title = self.download_video(link, title)
                 else:
                     success, fetched_title = False, ""
 
@@ -492,6 +521,8 @@ class YTDawn:
 
             print("\n✅ Batch completed! Checking for new links...")
             # Loop continues - will reload JSON and check for new links
+
+    def add_link_interactive(self, media_type):
         """Interactive link addition"""
         print(f"\n➕ Add new {media_type} link")
         link = input("Enter URL (or 'back' to return): ").strip()
@@ -535,7 +566,7 @@ class YTDawn:
 
             print("\n" + "-" * 60)
             print("1. Download Audio")
-            print("2. Download Video (not implemented)")
+            print("2. Download Video (MP4, best quality with audio)")
             print("3. Add Audio Link")
             print("4. Add Video Link")
             print("5. View All Links")
@@ -625,6 +656,102 @@ class YTDawn:
                     else:
                         print(f"  {i}. {status} {item['link']}")
 
+    def direct_download(self, url, use_last=False):
+        """Handle direct 'ytdawn <url>' and 'ytdawn -1 <url>' commands."""
+        # 1. Fetch metadata to get the title
+        print(f"⏳ Fetching metadata for direct download...")
+        title, filesize = self.get_video_metadata(url)
+        if not title or title == "[Timeout]":
+            title = url
+            
+        print(f"🎵 Found: {title}\n")
+        
+        # 2. Get root path (with interactive GUI if it's the first time)
+        root_path = self.get_download_path(interactive=True)
+        
+        # 3. Handle subfolder routing
+        last_used = self.data.get("meta", {}).get("last-used-folder", "")
+        chosen_subfolder = ""
+        
+        if use_last:
+            if last_used:
+                chosen_subfolder = last_used
+                print(f"✅ Using last folder: {chosen_subfolder}")
+            else:
+                print("⚠️ No last used folder found. Using root folder.")
+                chosen_subfolder = ""
+        else:
+            print("\n📂 Select subfolder to save audio:")
+            
+            # List existing subdirectories
+            subdirs = [d.name for d in Path(root_path).iterdir() if d.is_dir()]
+            subdirs.sort()
+            
+            print(f"  1. {Path(root_path).name}/ (Root folder)")
+            
+            idx = 2
+            for d in subdirs:
+                print(f"  {idx}. {Path(root_path).name}/{d}")
+                idx += 1
+                
+            create_idx = idx
+            print(f"  {create_idx}. Create subfolder")
+            
+            prompt_text = f"\nWhere would you like to save this audio? (Write index, or leave empty for last used: '{last_used}' if available): "
+            choice = input(prompt_text).strip()
+            
+            if not choice:
+                if last_used:
+                    chosen_subfolder = last_used
+                else:
+                    chosen_subfolder = ""
+            elif choice.isdigit():
+                c_idx = int(choice)
+                if c_idx == 1:
+                    chosen_subfolder = ""
+                elif 1 < c_idx < create_idx:
+                    chosen_subfolder = subdirs[c_idx - 2]
+                elif c_idx == create_idx:
+                    new_sub = input("Enter new folder name: ").strip()
+                    if new_sub:
+                        chosen_subfolder = new_sub
+                        print(f"Created folder {Path(root_path).name}/{new_sub}")
+                    else:
+                        chosen_subfolder = ""
+                else:
+                    print("⚠️ Invalid choice. Using root folder.")
+                    chosen_subfolder = ""
+            else:
+                print("⚠️ Invalid input. Using root folder.")
+                chosen_subfolder = ""
+                
+        # 4. Create target path and update last used
+        target_path = os.path.join(root_path, chosen_subfolder) if chosen_subfolder else root_path
+        Path(target_path).mkdir(parents=True, exist_ok=True)
+        
+        if chosen_subfolder != "":
+            self.data.setdefault("meta", {})["last-used-folder"] = chosen_subfolder
+        elif "last-used-folder" in self.data.get("meta", {}):
+            self.data["meta"]["last-used-folder"] = ""
+        self.save_json()
+        
+        # 5. Add to JSON to keep track
+        self.add_or_update_link(url, "audio")
+        
+        # 6. Download
+        success, final_title = self.download_audio(url, title, custom_path=target_path)
+        
+        if success:
+            display_folder = f"{Path(root_path).name}/{chosen_subfolder}" if chosen_subfolder else Path(root_path).name
+            print(f"✅ Saved successfully in {display_folder}")
+            # Mark as downloaded
+            link_idx, _ = self.find_link(url, "audio")
+            if link_idx is not None:
+                self.data["audio"]["links"][link_idx]["is_downloaded"] = True
+                self.data["audio"]["links"][link_idx]["title"] = final_title if final_title else title
+                self.data["audio"]["links"][link_idx]["path"] = target_path
+                self.save_json()
+
     def change_download_path(self):
         """Change the default download path"""
         current = self.get_download_path()
@@ -675,6 +802,13 @@ class YTDawn:
 
 def main():
     """Main entry point"""
+    # Force UTF-8 encoding for stdout to prevent crashes with emojis on Windows CMD
+    if sys.stdout.encoding.lower() != 'utf-8':
+        try:
+            sys.stdout.reconfigure(encoding='utf-8')
+        except AttributeError:
+            pass
+
     try:
         # Parse command-line arguments
         parser = argparse.ArgumentParser(
@@ -705,12 +839,20 @@ def main():
         parser.add_argument(
             "-av", "--add-video", metavar="URL", help="Add a video link"
         )
+        
+        # Positional arguments for direct download
+        parser.add_argument(
+            "url", nargs="?", help="Directly download a URL (prompts for subfolder)"
+        )
+        parser.add_argument(
+            "-1", "--last", action="store_true", help="Download directly to last used folder"
+        )
 
         args = parser.parse_args()
 
         # Check if yt-dlp is installed
         try:
-            subprocess.run(["yt-dlp", "--version"], capture_output=True, check=True)
+            subprocess.run([sys.executable, "-m", "yt_dlp", "--version"], capture_output=True, check=True)
         except FileNotFoundError:
             print("\n❌ Error: yt-dlp is not installed!")
             print("\n📦 To install yt-dlp, run:")
@@ -735,6 +877,8 @@ def main():
             app.add_link_cli(args.add_audio, "audio")
         elif args.add_video:
             app.add_link_cli(args.add_video, "video")
+        elif args.url:
+            app.direct_download(args.url, use_last=args.last)
         else:
             # No arguments - launch interactive menu
             print("🚀 Starting YTDawn...")

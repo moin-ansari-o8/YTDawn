@@ -1,0 +1,63 @@
+// Typed wrappers around the Python API in web/server.py.
+
+export type Option = {
+  id: string;
+  kind: 'video' | 'audio';
+  label: string;   // "1080p", "720p60", "MP3"
+  tag: string;     // "Full HD", "4K", "AAC"
+  detail: string;  // "1920×804 · 24 fps · AVC1 + M4A"
+  ext: string;     // "mp4" | "m4a" | "opus" | "mp3"
+  size: number;    // bytes, 0 = unknown
+  best?: boolean;
+};
+
+export type VideoInfo = {
+  url: string;
+  id: string;
+  title: string;
+  channel: string;
+  duration: number;
+  thumbnail: string | null;
+  views: number;
+  options: Option[];
+};
+
+export type JobStatus = 'queued' | 'downloading' | 'processing' | 'done' | 'error' | 'cancelled';
+
+export type Job = {
+  id: string;
+  status: JobStatus;
+  stage: string;
+  percent: number;
+  downloaded: number;
+  total: number;
+  speed: number;
+  eta: number | null;
+  error: string | null;
+  filename: string | null;
+  filesize: number;
+};
+
+export type Health = { ok: boolean; ffmpeg: boolean; yt_dlp: string };
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...init });
+  } catch {
+    throw new Error('Cannot reach the YTDawn server. Is it still running?');
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  return body as T;
+}
+
+export const api = {
+  health: () => request<Health>('/api/health'),
+  info: (url: string) => request<VideoInfo>('/api/info', { method: 'POST', body: JSON.stringify({ url }) }),
+  createJob: (url: string, optionId: string) =>
+    request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ url, option_id: optionId }) }),
+  job: (id: string) => request<Job>(`/api/jobs/${id}`),
+  deleteJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
+  fileUrl: (id: string) => `/api/jobs/${id}/file`,
+};

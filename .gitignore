@@ -31,3 +31,9 @@ desktop.ini
 
 # Test files (optional - remove if you want to track them)
 test_downloads/
+
+# YTDawn Web
+web/.venv/
+web/.jobs/
+web/frontend/node_modules/
+__pycache__/
