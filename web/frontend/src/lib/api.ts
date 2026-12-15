@@ -38,7 +38,15 @@ export type Job = {
   filename: string | null;
   filesize: number;
   saved_to: string | null; // laptop: folder the file was saved into
-  elapsed: number;         // seconds since the download started
+  elapsed: number;         // seconds the download took (0 while queued)
+  position: number;        // place in the queue, 1 = next; 0 = not waiting
+  created: number;
+  url: string;
+  title: string;
+  thumbnail: string | null;
+  duration: number;
+  option: Option;
+  folder: string | null;   // laptop: folder chosen for it
 };
 
 export type Health = { ok: boolean; ffmpeg: boolean; yt_dlp: string; laptop: boolean; last_folder: string | null };
@@ -68,6 +76,8 @@ export const api = {
   phone: () => request<PhoneLink>('/api/phone'),
   phoneReset: () => request<PhoneLink>('/api/phone/reset', { method: 'POST' }),
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
+  /** Every download, newest first (a phone only gets its own). */
+  jobs: () => request<Job[]>('/api/jobs'),
   deleteJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   fileUrl: (id: string) => `/api/jobs/${id}/file`,
 };

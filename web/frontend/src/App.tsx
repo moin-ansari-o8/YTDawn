@@ -1,18 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, ClipboardPaste, Link2, Loader2 } from 'lucide-react';
-import { api, type Health, type VideoInfo } from './lib/api';
+import { api, type Health, type Job, type VideoInfo } from './lib/api';
 import { safeFileName } from './lib/format';
 import { browserDownload } from './lib/download';
 import { Header } from './components/Header';
 import { Decorations, YellowSpark } from './components/Decorations';
 import { HeroIllustration } from './components/HeroIllustration';
-import { ResultPanel, ResultSkeleton } from './components/ResultPanel';
+import { ResultPanel, ResultSkeleton, type Adding } from './components/ResultPanel';
+import { DownloadsPanel, isActive } from './components/DownloadsPanel';
 import { FloatingNotes, StickyNote } from './components/FeatureCards';
 import { PhoneAccess } from './components/PhoneAccess';
-import type { Phase } from './components/DownloadStatus';
 
-const POLL_MS = 500;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const FAST_POLL_MS = 700;   // while something is downloading
+const SLOW_POLL_MS = 4000;  // idle: still notice downloads added from another tab or the phone
+const HANDED_KEY = 'ytdawn_handed_to_phone';
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
@@ -21,14 +22,46 @@ export default function App() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [info, setInfo] = useState<VideoInfo | null>(null);
   const [selected, setSelected] = useState('');
-  const [phase, setPhase] = useState<Phase | null>(null);
+  const [adding, setAdding] = useState<Adding>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobsError, setJobsError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const jobIdRef = useRef<string | null>(null);
-  const cancelledRef = useRef(false);
+  const laptop = health?.laptop ?? true;
 
   useEffect(() => {
     api.health().then(setHealth).catch(() => setHealth(null));
   }, []);
+
+  // ---- the download list lives on the server, so it survives a page refresh and new tabs
+  const refreshJobs = useCallback(async () => {
+    try {
+      setJobs(await api.jobs());
+      setJobsError(null);
+    } catch (err) {
+      setJobsError((err as Error).message);
+    }
+  }, []);
+
+  const anyActive = jobs.some(isActive);
+  useEffect(() => {
+    refreshJobs();
+    const t = setInterval(refreshJobs, anyActive ? FAST_POLL_MS : SLOW_POLL_MS);
+    return () => clearInterval(t);
+  }, [anyActive, refreshJobs]);
+
+  // Phone: when a download finishes, hand it to the phone browser once (goes to Downloads).
+  useEffect(() => {
+    if (laptop) return;
+    const handed = new Set<string>(JSON.parse(localStorage.getItem(HANDED_KEY) || '[]'));
+    for (const j of jobs) {
+      if (j.status === 'done' && !handed.has(j.id)) {
+        handed.add(j.id);
+        saveToPhone(j);
+      }
+    }
+    localStorage.setItem(HANDED_KEY, JSON.stringify([...handed].slice(-50)));
+  }, [jobs, laptop]);
 
   async function findQualities(e?: FormEvent) {
     e?.preventDefault();
@@ -39,8 +72,8 @@ export default function App() {
     }
     setFetching(true);
     setFetchError(null);
+    setAddError(null);
     setInfo(null);
-    setPhase(null);
     try {
       const data = await api.info(link);
       setInfo(data);
@@ -61,60 +94,71 @@ export default function App() {
     }
   }
 
+  function newLink() {
+    setInfo(null);
+    setUrl('');
+    setFetchError(null);
+    setAddError(null);
+    inputRef.current?.focus();
+  }
+
+  /** Adds the chosen quality to the queue, then clears the form for the next link. */
   async function download() {
     if (!info) return;
     const option = info.options.find((o) => o.id === selected);
     if (!option) return;
-    const laptop = health?.laptop ?? true;
-    cancelledRef.current = false;
-
+    setAddError(null);
     try {
-      // 1) Laptop: Windows folder picker first (the file is written straight into that folder).
+      // Laptop: Windows folder picker first (the file is written straight into that folder).
       let folder: string | null = null;
       if (laptop) {
-        setPhase({ name: 'picking' });
+        setAdding('picking');
         folder = (await api.pickFolder()).folder;
-        if (!folder) {
-          setPhase(null); // cancelled the folder window
-          return;
-        }
+        if (!folder) return; // closed the folder window
       }
-
-      // 2) Download (+ merge) on the laptop, polling for progress.
-      let job = await api.createJob(info.url, option.id, folder);
-      jobIdRef.current = job.id;
-      setPhase({ name: 'running', job });
-      while (job.status === 'queued' || job.status === 'downloading' || job.status === 'processing') {
-        await sleep(POLL_MS);
-        if (cancelledRef.current) return;
-        job = await api.job(job.id);
-        setPhase({ name: 'running', job });
-      }
-      if (job.status === 'cancelled') return;
-      if (job.status === 'error') throw new Error(job.error || 'yt-dlp could not download this quality.');
-
-      // 3) Phone: hand the file to the phone browser's normal download (goes to Downloads).
-      const fileName = job.filename || `${safeFileName(info.title)}.${option.ext}`;
-      if (!laptop) browserDownload(api.fileUrl(job.id), fileName);
-      setPhase({ name: 'saved', jobId: job.id, fileName, size: job.filesize, folder: job.saved_to, option, elapsed: job.elapsed, videoLength: info.duration });
+      setAdding('creating');
+      await api.createJob(info.url, option.id, folder);
+      await refreshJobs();
+      newLink(); // the panel switches to the download list; paste the next link any time
     } catch (err) {
-      if (!cancelledRef.current) setPhase({ name: 'error', message: (err as Error).message });
+      setAddError((err as Error).message);
     } finally {
-      jobIdRef.current = null;
+      setAdding(null);
     }
   }
 
-  function reveal(jobId: string) {
-    api.reveal(jobId).catch((err: Error) => setPhase({ name: 'error', message: err.message }));
+  async function retry(job: Job) {
+    try {
+      await api.createJob(job.url, job.option.id, job.folder);
+      await api.deleteJob(job.id).catch(() => undefined);
+    } catch (err) {
+      setJobsError((err as Error).message);
+    }
+    refreshJobs();
   }
 
-  async function cancel() {
-    cancelledRef.current = true;
-    const id = jobIdRef.current;
-    setPhase(null);
-    if (id) await api.deleteJob(id).catch(() => undefined);
+  async function removeJob(job: Job) {
+    setJobs((list) => list.filter((j) => j.id !== job.id || isActive(j)));
+    await api.deleteJob(job.id).catch(() => undefined);
+    refreshJobs();
   }
 
+  async function clearFinished() {
+    const done = jobs.filter((j) => !isActive(j));
+    setJobs((list) => list.filter(isActive));
+    await Promise.all(done.map((j) => api.deleteJob(j.id).catch(() => undefined)));
+    refreshJobs();
+  }
+
+  function reveal(job: Job) {
+    api.reveal(job.id).catch((err: Error) => setJobsError(err.message));
+  }
+
+  function saveToPhone(job: Job) {
+    browserDownload(api.fileUrl(job.id), job.filename || `${safeFileName(job.title)}.${job.option.ext}`);
+  }
+
+  const queued = jobs.filter(isActive).length;
 
   return (
     <div id="top" className="relative min-h-screen overflow-hidden bg-paper lg:h-screen">
@@ -175,7 +219,7 @@ export default function App() {
                 {info && (
                   <button
                     type="button"
-                    onClick={() => { setInfo(null); setUrl(''); setPhase(null); inputRef.current?.focus(); }}
+                    onClick={newLink}
                     className="btn-tactile rounded-full border-2 border-ink bg-white px-8 py-4 text-lg font-bold shadow-neo-sm"
                   >
                     New link
@@ -197,7 +241,7 @@ export default function App() {
           </div>
 
           {/* RIGHT: illustration, or the result panel once a link is read (≈50%) */}
-          <div className="w-full lg:w-[50%]">
+          <div className="w-full lg:mt-10 lg:w-[50%]">
             {fetching ? (
               <ResultSkeleton />
             ) : info ? (
@@ -205,17 +249,32 @@ export default function App() {
                 info={info}
                 selected={selected}
                 onSelect={setSelected}
-                phase={phase}
+                adding={adding}
+                addError={addError}
                 onDownload={download}
-                onCancel={cancel}
-                onReset={() => setPhase(null)}
+                laptop={laptop}
+                queued={queued}
+                onShowQueue={newLink}
+              />
+            ) : jobs.length ? (
+              <DownloadsPanel
+                jobs={jobs}
+                laptop={laptop}
+                onCancel={removeJob}
+                onDismiss={removeJob}
+                onRetry={retry}
                 onReveal={reveal}
-                laptop={health?.laptop ?? true}
+                onSaveToPhone={saveToPhone}
+                onClearFinished={clearFinished}
+                onNewLink={newLink}
               />
             ) : (
               <div className="animate-scale-in mx-auto h-[380px] max-w-[680px] md:h-[540px]">
                 <HeroIllustration />
               </div>
+            )}
+            {jobsError && (
+              <p role="alert" className="mt-4 rounded-xl border-2 border-ink bg-coral-soft/40 px-4 py-3 text-sm font-medium">{jobsError}</p>
             )}
           </div>
         </section>

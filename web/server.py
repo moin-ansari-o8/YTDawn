@@ -46,6 +46,7 @@ DATA_DIR = Path(os.environ.get("YTDAWN_DATA") or Path(__file__).parent).resolve(
 JOBS_DIR = DATA_DIR / ".jobs"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 JOB_TTL_SECONDS = 60 * 60  # finished temp downloads (phone path) are deleted after 1 hour
+FOLDER_JOB_TTL_SECONDS = 24 * 60 * 60  # saved-to-folder jobs stay in the list (memory only) for a day
 PORT = 8765                # set in main()
 
 # ---------------------------------------------------------------- yt-dlp base options
@@ -295,9 +296,12 @@ def clean_url(url: str) -> str:
 
 # ================================================================ jobs
 class Job:
-    def __init__(self, url: str, option: dict, title: str, folder: Path | None):
+    def __init__(self, url: str, option: dict, info: dict, folder: Path | None):
         self.id = uuid.uuid4().hex[:12]
-        self.url, self.option, self.title = url, option, title
+        self.url, self.option = url, option
+        self.title = info.get("title") or "video"
+        self.thumbnail = info.get("thumbnail")
+        self.duration = info.get("duration") or 0
         self.folder = folder                                   # laptop: save straight here
         self.dir = (folder / f".ytdawn-{self.id}") if folder else (JOBS_DIR / self.id)  # temp parts
         self.status = "queued"        # queued|downloading|processing|done|error|cancelled
@@ -308,7 +312,8 @@ class Job:
         self.eta: int | None = None
         self.error: str | None = None
         self.filepath: Path | None = None
-        self.started_at = time.time()
+        self.created_at = time.time()
+        self.started_at: float | None = None   # set when the job leaves the queue
         self.finished_at: float | None = None
         self.cancel = threading.Event()
         self._done_bytes = 0          # bytes of finished parts (video part, then audio part)
@@ -324,15 +329,36 @@ class Job:
             "filename": self.filepath.name if self.filepath else None,
             "filesize": self.filepath.stat().st_size if self.filepath and self.filepath.exists() else 0,
             "saved_to": str(self.folder) if self.folder and self.status == "done" else None,
-            "elapsed": round((self.finished_at or time.time()) - self.started_at),
+            "elapsed": round((self.finished_at or time.time()) - self.started_at) if self.started_at else 0,
+            "position": queue_position(self),
+            "created": self.created_at,
+            # enough to draw the card and to retry without fetching the link again
+            "url": self.url, "title": self.title, "thumbnail": self.thumbnail, "duration": self.duration,
+            "option": {k: v for k, v in self.option.items() if k not in ("format", "postprocess")},
+            "folder": str(self.folder) if self.folder else None,
         }
 
 
 JOBS: dict[str, Job] = {}
-EXECUTOR = ThreadPoolExecutor(max_workers=2)
+# ONE worker = a real queue: downloads run one after another, each at full speed,
+# instead of several fighting over the same connection.
+EXECUTOR = ThreadPoolExecutor(max_workers=1)
+ACTIVE = ("queued", "downloading", "processing")
+
+
+def queue_position(job: Job) -> int:
+    """1 = next to start. 0 = not waiting."""
+    if job.status != "queued":
+        return 0
+    waiting = sorted((j for j in JOBS.values() if j.status == "queued"), key=lambda j: j.created_at)
+    return next((i + 1 for i, j in enumerate(waiting) if j is job), 0)
 
 
 def run_job(job: Job) -> None:
+    if job.cancel.is_set():           # cancelled while it was still waiting in the queue
+        job.status, job.stage, job.finished_at = "cancelled", "Cancelled", time.time()
+        return
+    job.started_at = time.time()
     job.dir.mkdir(parents=True, exist_ok=True)
     if os.name == "nt" and job.folder:
         subprocess.run(["attrib", "+h", str(job.dir)], capture_output=True)  # hide the temp folder
@@ -422,7 +448,8 @@ def run_job(job: Job) -> None:
 def cleanup_old_jobs() -> None:
     now = time.time()
     for jid, job in list(JOBS.items()):
-        if job.finished_at and now - job.finished_at > JOB_TTL_SECONDS:
+        ttl = FOLDER_JOB_TTL_SECONDS if job.folder else JOB_TTL_SECONDS
+        if job.status == "cancelled" or (job.finished_at and now - job.finished_at > ttl):
             if not job.folder:
                 shutil.rmtree(job.dir, ignore_errors=True)
             JOBS.pop(jid, None)
@@ -553,10 +580,19 @@ def api_create_job(req: JobRequest, request: Request) -> dict:
         raise HTTPException(400, "That quality is no longer available. Fetch the link again.")
     if (option["kind"] == "video" or option.get("postprocess")) and not shutil.which("ffmpeg"):
         raise HTTPException(500, "ffmpeg was not found on PATH. Install it to merge video and audio.")
-    job = Job(url, option, info.get("title") or "video", folder)
+    job = Job(url, option, info, folder)
     JOBS[job.id] = job
     EXECUTOR.submit(run_job, job)
     return job.public()
+
+
+@app.get("/api/jobs")
+def api_jobs(request: Request) -> list[dict]:
+    """The download list (newest first). A phone only sees its own phone downloads."""
+    cleanup_old_jobs()
+    laptop = is_laptop(request)
+    jobs = [j for j in JOBS.values() if j.status != "cancelled" and (laptop or not j.folder)]
+    return [j.public() for j in sorted(jobs, key=lambda j: j.created_at, reverse=True)]
 
 
 def get_job(job_id: str) -> Job:
@@ -595,8 +631,10 @@ def api_reveal(job_id: str, request: Request) -> dict:
 @app.delete("/api/jobs/{job_id}")
 def api_delete_job(job_id: str) -> dict:
     job = get_job(job_id)
-    if job.status in ("queued", "downloading", "processing"):
-        job.cancel.set()               # run_job removes the temp folder when it stops
+    if job.status in ACTIVE:
+        job.cancel.set()
+        if job.status == "queued":     # not started yet: drop it from the list right away
+            job.status, job.stage, job.finished_at = "cancelled", "Cancelled", time.time()               # run_job removes the temp folder when it stops
     else:
         if not job.folder:             # phone/temp copy only - never delete the user's saved file
             shutil.rmtree(job.dir, ignore_errors=True)
