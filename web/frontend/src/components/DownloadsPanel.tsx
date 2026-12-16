@@ -49,7 +49,7 @@ export function QueuePanel({ jobs, tabs, canReorder, onReorder, onCancel, onNewL
   return (
     <section className={PANEL} aria-label="Download queue">
       {tabs}
-      <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overflow-x-hidden px-6 pb-3 pt-9 md:px-7">
+      <div className="panel-scroll mr-1 flex min-h-0 flex-col gap-4 overflow-y-auto overflow-x-hidden pb-3 pl-6 pr-4 pt-9 md:pl-7 md:pr-5">
         {running.map((j) => (
           <div key={j.id}>
             <SectionLabel>Downloading now</SectionLabel>
@@ -142,7 +142,7 @@ export function HistoryPanel({ items: all, tabs, laptop, onRemove, onClear, onRe
   return (
     <section className={PANEL} aria-label="Download history">
       {tabs}
-      <div className="-mx-1 flex min-h-0 flex-col overflow-y-auto overflow-x-hidden px-6 pb-3 pt-9 md:px-7">
+      <div className="panel-scroll mr-1 flex min-h-0 flex-col overflow-y-auto overflow-x-hidden pb-3 pl-6 pr-4 pt-9 md:pl-7 md:pr-5">
         <SectionLabel>{items.length} downloads · {done} saved</SectionLabel>
         {items.length === 0 && <p className="py-6 text-center text-sm text-ink-muted">Nothing downloaded yet.</p>}
         <ul className="divide-y-2 divide-dashed divide-ink/15 rounded-xl border-2 border-ink bg-white shadow-neo-sm">

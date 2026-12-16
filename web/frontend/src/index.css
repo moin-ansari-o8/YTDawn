@@ -64,9 +64,24 @@ h1, h2, h3, h4 { font-family: var(--font-display); font-weight: 700; line-height
 }
 ::selection { background: var(--color-yellow); color: var(--color-ink); }
 
-::-webkit-scrollbar { width: 10px; }
-::-webkit-scrollbar-track { background: var(--color-cream-dark); }
-::-webkit-scrollbar-thumb { background: var(--color-ink); border: 2px solid var(--color-cream-dark); }
+/* Scrollbars: a slim rounded ink pill on a clear track, kept inside the panel's border
+   (never painted over it). Chrome/Edge use the -webkit rules, Firefox the standard ones. */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; margin: 10px 0; }
+::-webkit-scrollbar-thumb {
+  background: var(--color-ink);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  min-height: 40px;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--color-ink-soft); }
+::-webkit-scrollbar-corner { background: transparent; }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--color-ink) transparent; }
+}
+/* panel bodies: the scrollbar track starts below the title tabs */
+.panel-scroll::-webkit-scrollbar-track { margin: 30px 0 10px; }
 
 /* hero headline — same as .hero-text in MATH × AI */
 .hero-text {
